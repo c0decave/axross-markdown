@@ -32,8 +32,10 @@ from PyQt6.QtWidgets import QApplication, QMessageBox, QTabBar  # noqa: E402
 
 from axross_markdown._ax.core.local_fs import LocalFS  # noqa: E402
 from tests import markdown_heartbeat as HB  # noqa: E402
+from tests.bg_wait import finished  # noqa: E402
 from tests import markdown_timing as TB  # noqa: E402
 from tests.test_markdown_reader_bugs11 import pump, until  # noqa: E402
+from tests.bg_wait import searched  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
@@ -181,7 +183,7 @@ def test_happy_a_folded_line_is_one_mark_that_is_saved_copied_cut_and_undone_who
     editor.moveCursor(QTextCursor.MoveOperation.StartOfBlock)
     QTest.keyClick(editor, Qt.Key.Key_Backspace)
     assert tab.blocks() == ["topab" + long + "yz", "end", ""]
-    assert window.save_tab(tab)
+    assert finished(window.save_tab, tab)
     assert path.read_bytes() == ("topab" + long + "yz\r\nend\r\n").encode()  # (its line ends kept)
     # (copied: the line itself is on the clipboard; cut and pasted back: the same text again)
     editor.selectAll()
@@ -315,16 +317,20 @@ def test_guard_a_tab_whose_text_is_still_going_in_is_not_saved(window, tmp_path)
     assert document.load() == text
     tab = window._add_tab(EditorTab(LocalFS(), str(path), text, document, False, slices=True))
     assert tab.loading and not tab.is_modified()
-    assert window.save_tab(tab) is False
+    assert finished(window.save_tab, tab) is False
     assert "still" in window.statusBar().currentMessage()
     assert path.read_text(encoding="utf-8") == text
-    QTest.keyClick(tab.editor, Qt.Key.Key_X)  # (no key changes a text that is still going in)
-    assert until(lambda: not tab.loading, TB.READY_SECONDS)
-    assert _lines(tab) == text and not tab.is_modified()
-    assert tab.editor.textCursor().position() == 0
+    # A key typed while the text goes in is kept and typed once it is all there - it was dropped
+    # (release review 0.15.186, N7-M3) - never into a part of it.
     QTest.keyClick(tab.editor, Qt.Key.Key_X)
-    assert tab.is_modified() and window.save_tab(tab)
-    assert path.read_text(encoding="utf-8") == "x" + text
+    assert _lines(tab) != "x" + text  # (not yet)
+    assert until(lambda: not tab.loading, TB.READY_SECONDS)
+    pump(0.05)
+    assert _lines(tab) == "x" + text and tab.is_modified()
+    assert tab.editor.textCursor().position() == 1
+    QTest.keyClick(tab.editor, Qt.Key.Key_Y)
+    assert tab.is_modified() and finished(window.save_tab, tab)
+    assert path.read_text(encoding="utf-8") == "xy" + text
 
 
 def test_happy_a_file_opened_in_the_background_is_coloured_and_reloads_in_slices(window, tmp_path):
@@ -344,7 +350,10 @@ def test_happy_a_file_opened_in_the_background_is_coloured_and_reloads_in_slices
     formats = tab.editor.document().findBlockByNumber(39_999).layout().formats()
     assert formats, "the last line has no colours"
     path.write_text("# changed\n" + text)
-    turn, _gap = _measured(window.reload_current, lambda: _idle(tab), settle=0.3)
+    # (the read runs in the background: done once the new text is in)
+    turn, _gap = _measured(window.reload_current,
+                           lambda: _idle(tab) and tab.editor.document().firstBlock().text()
+                           == "# changed", settle=0.3)
     HB.assert_turn(turn, "Reload")
     assert _lines(tab) == "# changed\n" + text and not tab.is_modified()
 
@@ -363,7 +372,7 @@ def test_sad_a_save_and_a_search_of_a_big_text_read_it_in_slices(window, tmp_pat
     tab = opened[0]
     QTest.keyClick(tab.editor, Qt.Key.Key_X)
     saved = []
-    turn, _gap = _measured(lambda: saved.append(window.save_tab(tab)))
+    turn, _gap = _measured(lambda: window.save_tab(tab, done=saved.append), lambda: bool(saved))
     HB.assert_turn(turn, "a save of 12 MB")
     assert saved == [True] and not tab.is_modified()
     assert path.read_text() == "x" + text
@@ -371,7 +380,7 @@ def test_sad_a_save_and_a_search_of_a_big_text_read_it_in_slices(window, tmp_pat
     bar = window.find_bar
     bar.find_edit.setText("line 449999 lorem")
     found = []
-    turn, _gap = _measured(lambda: found.append(bar.find_next()))
+    turn, _gap = _measured(lambda: found.append(searched(bar, bar.find_next())))
     HB.assert_turn(turn, "the first search in 12 MB")
     assert found == [True] and tab.editor.textCursor().selectionStart() == 1 + text.index("line 449999 lorem")
 
@@ -394,7 +403,7 @@ def test_guard_a_key_typed_while_the_file_is_written_keeps_the_tab_modified(wind
     typed = []
     with mock.patch.object(tab.document, "save", save_and_type):
         stamp = tab.editor.changes
-        assert window.save_tab(tab) and typed and not tab.is_modified()
+        assert finished(window.save_tab, tab) and typed and not tab.is_modified()
         assert path.read_text() == "ax = 1\n"
         tab.editor.highlighter.relex()
         assert until(lambda: not tab.editor.highlighter.lexing, TB.READY_SECONDS)
@@ -402,7 +411,7 @@ def test_guard_a_key_typed_while_the_file_is_written_keeps_the_tab_modified(wind
         QTest.keyClick(tab.editor, Qt.Key.Key_B)
         window._mark_saved(tab, stamp)  # (as a save that read the text before that key)
         assert tab.is_modified()
-        assert window.save_tab(tab) and not tab.is_modified()
+        assert finished(window.save_tab, tab) and not tab.is_modified()
     assert path.read_text() == "abx = 1\n"
 
 
@@ -555,22 +564,22 @@ def test_sad_find_previous_and_replace_all_in_5_mb_hold_no_turn(window):
     bar.find_edit.setText("a")
     tab.editor.moveCursor(QTextCursor.MoveOperation.End)
     found = []
-    turn, _gap = _measured(lambda: found.append(bar.find_next(backwards=True)))
+    turn, _gap = _measured(lambda: found.append(searched(bar, bar.find_next(backwards=True))))
     HB.assert_turn(turn, "Find Previous")
     cursor = tab.editor.textCursor()
     assert found == [True] and cursor.selectedText() == "a"
     assert cursor.selectionStart() == text.rindex("a")
-    turn, _gap = _measured(lambda: found.append(bar.find_next(backwards=True)))
+    turn, _gap = _measured(lambda: found.append(searched(bar, bar.find_next(backwards=True))))
     HB.assert_turn(turn, "Find Previous again")
     assert tab.editor.textCursor().selectionStart() == text.rindex("a", 0, text.rindex("a"))
     bar.find_edit.setText("nowhere in it")
-    turn, _gap = _measured(lambda: found.append(bar.find_next(backwards=True)))
+    turn, _gap = _measured(lambda: found.append(searched(bar, bar.find_next(backwards=True))))
     HB.assert_turn(turn, "Find Previous of what is not there")
     assert found[-1] is False and bar.message.text() == "Not found"
     bar.find_edit.setText("Paragraph")
     bar.replace_edit.setText("Section\\1")  # (no Regex: the replacement as it is written)
     counted = []
-    turn, _gap = _measured(lambda: counted.append(bar.replace_all()), lambda: _idle(tab))
+    turn, _gap = _measured(lambda: counted.append(searched(bar, bar.replace_all())), lambda: _idle(tab))
     HB.assert_turn(turn, "Replace All")
     assert counted == [22_000] and bar.message.text() == "22000 replaced"
     assert _lines(tab) == text.replace("Paragraph", "Section\\1")
@@ -602,10 +611,10 @@ def test_sad_a_regular_expression_that_backtracks_without_end_is_stopped_and_sai
     bar.replace_edit.setText("-")
     if action == "replace":
         tab.editor.selectAll()
-    call = {"next": bar.find_next, "previous": lambda: bar.find_next(backwards=True),
-            "replace all": bar.replace_all, "replace": bar.replace_one}[action]
+    start = {"next": bar.find_next, "previous": lambda: bar.find_next(backwards=True),
+             "replace all": bar.replace_all, "replace": bar.replace_one}[action]
     out = []
-    turn, gap = _measured(lambda: out.append(call()))
+    turn, gap = _measured(lambda: out.append(searched(bar, start())))
     assert not out[0]
     assert "stopped" in bar.message.text(), bar.message.text()
     assert _lines(tab) == text
@@ -614,7 +623,7 @@ def test_sad_a_regular_expression_that_backtracks_without_end_is_stopped_and_sai
     # (and the next search is answered as ever: by another child)
     bar.find_edit.setText(r"w(or)d\s")
     tab.editor.moveCursor(QTextCursor.MoveOperation.Start)
-    assert bar.find_next() and tab.editor.textCursor().selectedText() == "word "
+    assert searched(bar, bar.find_next()) and tab.editor.textCursor().selectedText() == "word "
 
 
 FIND_TEXT = "alpha Beta\nbeta gamma\n\U0001f600 beta\xa0gamma end\nThe beta.\n"
@@ -636,27 +645,27 @@ def test_happy_find_and_replace_find_what_they_found_before(window, regex):
     tab.editor.moveCursor(QTextCursor.MoveOperation.Start)
     seen = []
     for _ in range(len(starts) + 1):
-        assert bar.find_next()
+        assert searched(bar, bar.find_next())
         seen.append(tab.editor.textCursor().selectionStart())
         assert tab.editor.textCursor().selectedText().lower() == "beta"
     assert seen == units + units[:1]  # (and around to the first)
     back = []
     for _ in range(len(starts)):
-        assert bar.find_next(backwards=True)
+        assert searched(bar, bar.find_next(backwards=True))
         back.append(tab.editor.textCursor().selectionStart())
     assert back == [units[-1], *reversed(units[1:-1]), units[0]][:len(starts)] or back == list(reversed(units))
     bar.case.setChecked(True)
     tab.editor.moveCursor(QTextCursor.MoveOperation.Start)
-    assert bar.find_next() and tab.editor.textCursor().selectedText() == "beta"
+    assert searched(bar, bar.find_next()) and tab.editor.textCursor().selectedText() == "beta"
     assert tab.editor.textCursor().selectionStart() == FIND_TEXT.index("beta")
     bar.case.setChecked(False)
     bar.whole_word.setChecked(True)
     bar.find_edit.setText("bet")
-    assert not bar.find_next() and bar.message.text() == "Not found"
+    assert not searched(bar, bar.find_next()) and bar.message.text() == "Not found"
     bar.whole_word.setChecked(False)
     bar.find_edit.setText("(b)eta" if regex else "beta")
     bar.replace_edit.setText(r"<\1>" if regex else r"<\1>")
-    assert bar.replace_all() == 4
+    assert searched(bar, bar.replace_all()) == 4
     want = re.sub("(b)eta", r"<\1>", FIND_TEXT, flags=re.I) if regex else re.sub("(?i)beta", lambda _m: r"<\1>",
                                                                                  FIND_TEXT)
     assert _lines(tab) == want  # (the no-break space and the emoji as they were)
@@ -664,17 +673,17 @@ def test_happy_find_and_replace_find_what_they_found_before(window, regex):
     assert _lines(tab) == FIND_TEXT
     if regex:
         bar.replace_edit.setText(r"\9")
-        assert bar.replace_all() == 0 and "Bad replacement" in bar.message.text()
+        assert searched(bar, bar.replace_all()) == 0 and "Bad replacement" in bar.message.text()
         assert _lines(tab) == FIND_TEXT
         bar.find_edit.setText("(")
-        assert not bar.find_next() and "Bad regex" in bar.message.text()
+        assert not searched(bar, bar.find_next()) and "Bad regex" in bar.message.text()
         bar.find_edit.setText("^")  # (an empty match is none)
-        assert not bar.find_next() and bar.replace_all() == 0
+        assert not searched(bar, bar.find_next()) and searched(bar, bar.replace_all()) == 0
     # (Replace: the match selected becomes the replacement, the next is found)
     bar.find_edit.setText("gam+a" if regex else "gamma")
     bar.replace_edit.setText("G")
     tab.editor.moveCursor(QTextCursor.MoveOperation.Start)
-    assert bar.find_next() and bar.replace_one()
+    assert searched(bar, bar.find_next()) and searched(bar, bar.replace_one())
     assert _lines(tab) == FIND_TEXT.replace("gamma", "G", 1)
     assert tab.editor.textCursor().selectedText() == "gamma"
 
@@ -728,14 +737,14 @@ def test_edge_replace_all_that_joins_the_lines_into_one_folds_it(window):
     bar.regex.setChecked(True)
     bar.find_edit.setText(r"\n")
     bar.replace_edit.setText("")
-    assert bar.replace_all() == 399
+    assert searched(bar, bar.replace_all()) == 399
     assert until(lambda: _idle(tab), TB.READY_SECONDS)
     assert tab.blocks() == [text.replace("\n", "")]
     assert editor.folded_lines() == [(1, len(text) - 399)] and editor.document().characterCount() == 2
     # (what a folded line holds is not searched, and never replaced by its mark's match)
     bar.find_edit.setText(".")
     bar.replace_edit.setText("!")
-    assert bar.replace_all() == 0 and tab.blocks() == [text.replace("\n", "")]
+    assert searched(bar, bar.replace_all()) == 0 and tab.blocks() == [text.replace("\n", "")]
     editor.undo()
     assert until(lambda: _idle(tab), TB.READY_SECONDS)
     assert _lines(tab) == text
@@ -753,12 +762,15 @@ def test_sad_a_read_only_file_is_asked_about_before_it_is_replaced_and_keeps_its
     tab = window.open_file(LocalFS(), str(path))
     QTest.keyClicks(tab.editor, "new ")
     with mock.patch("axross_markdown._ax.ui.editor_window.QMessageBox.question", return_value=NO) as asked:
-        assert window.save_tab(tab) is False
+        assert finished(window.save_tab, tab) is False
     assert asked.call_count == 1 and "read-only" in asked.call_args.args[2]
     assert path.read_text() == "old\n" and os.stat(path).st_ino == inode and tab.is_modified()
     _focus(window, tab)
     with mock.patch("axross_markdown._ax.ui.editor_window.QMessageBox.question", return_value=YES) as asked:
         QTest.keyClick(tab.editor, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        from tests.bg_wait import wait_background
+
+        assert wait_background()  # (the question comes after the write's check, in the background)
     assert asked.call_count == 1
     assert path.read_text() == "new old\n" and not tab.is_modified()
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o444  # (it stays read-only)
@@ -768,7 +780,7 @@ def test_sad_a_read_only_file_is_asked_about_before_it_is_replaced_and_keeps_its
     other = window.open_file(LocalFS(), str(plain))
     QTest.keyClicks(other.editor, "b")
     with mock.patch("axross_markdown._ax.ui.editor_window.QMessageBox.question", return_value=NO) as asked:
-        assert window.save_tab(other)
+        assert finished(window.save_tab, other)
     assert asked.call_count == 0 and plain.read_text() == "ba\n"
 
 
@@ -841,7 +853,7 @@ def test_sad_a_link_whose_target_holds_dotdot_is_saved_through_and_leaves_no_tem
     os.symlink("../target.md", link)
     tab = window.open_file(LocalFS(), str(link))
     QTest.keyClicks(tab.editor, "new ")
-    assert window.save_tab(tab)
+    assert finished(window.save_tab, tab)
     assert target.read_text() == "new old\n" and os.path.islink(link)
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
     assert _temps(tmp_path, tmp_path / "sub") == []
@@ -933,11 +945,11 @@ def test_sad_a_file_deleted_while_it_is_edited_is_asked_about_before_it_is_made_
     QTest.keyClicks(tab.editor, "more ")
     path.unlink()
     with mock.patch("axross_markdown._ax.ui.editor_window.QMessageBox.question", return_value=NO) as asked:
-        assert window.save_tab(tab) is False
+        assert finished(window.save_tab, tab) is False
     assert asked.call_count == 1 and "no longer there" in asked.call_args.args[2]
     assert not path.exists() and tab.is_modified()
     with mock.patch("axross_markdown._ax.ui.editor_window.QMessageBox.question", return_value=YES) as asked:
-        assert window.save_tab(tab)
+        assert finished(window.save_tab, tab)
     assert asked.call_count == 1 and path.read_text() == "more text\n" and not tab.is_modified()
 
 
@@ -1031,7 +1043,7 @@ def test_sad_a_file_that_is_not_utf_8_says_it_is_shown_as_latin_1_and_keeps_its_
     assert "UTF-8" in tab.encoding_note.text() and "Latin-1" in tab.encoding_note.text()
     assert "Latin-1" in window.statusBar().currentMessage()
     QTest.keyClicks(tab.editor, "x")
-    assert window.save_tab(tab)
+    assert finished(window.save_tab, tab)
     assert path.read_bytes() == b"x" + raw
     plain = tmp_path / "utf8.md"
     plain.write_text("café\n", encoding="utf-8")
@@ -1056,6 +1068,6 @@ def test_sad_the_find_fields_the_text_and_a_tab_s_close_button_have_names(window
     assert buttons and all("named.md" in button.accessibleName() for button in buttons)
     # (Save As: the names follow the file's)
     with mock.patch("axross_markdown._ax.ui.editor_window.QFileDialog.getSaveFileName", return_value=(str(tmp_path / "other.md"), "")):
-        assert window.save_as(tab)
+        assert finished(window.save_as, tab)
     assert "other.md" in tab.editor.accessibleName()
     assert all("other.md" in button.accessibleName() for button in buttons)

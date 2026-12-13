@@ -179,6 +179,7 @@ BUDGETS = frozenset({
     "test_markdown_md4c_bugs29::test_sad_the_text_passes_stay_linear",
     "test_markdown_preview_off_gui_thread::test_sad_a_long_table_does_not_freeze_the_window",
     "test_markdown_preview_off_gui_thread::test_sad_crafted_emphasis_does_not_freeze_the_window",
+    "test_markdown_preview_off_gui_thread::test_sad_one_long_line_does_not_freeze_the_window",
     "test_markdown_reader_bugs10::test_sad_a_drop_at_95_percent_shows_its_place_at_once",
     "test_markdown_reader_bugs10::test_sad_find_of_the_last_word_of_a_long_page_is_fast",
     "test_markdown_reader_bugs11::test_guard_a_copy_across_a_gap_holds_all_of_it",

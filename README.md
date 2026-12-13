@@ -19,6 +19,7 @@
 
 - **[Everything in detail: the extended README](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md)**
   - [The window: keys](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#the-window-keys)
+  - [Started from a terminal](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#started-from-a-terminal)
   - [Export and print](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#export-and-print)
   - [Themes](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#themes)
   - [In the terminal: axross-mdcat](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#in-the-terminal-axross-mdcat)
@@ -46,21 +47,21 @@
 
 ```sh
 pip install axross-markdown                    # or: pipx install axross-markdown
-axross-markdown README.md docs/*.md            # a window for each
+axross-markdown README.md docs/*.md            # a window for each (the prompt comes back; -F keeps it)
 axross-mdcat README.md                         # in the terminal, in colour (no Qt needed)
 axross-markdown --html notes.md > notes.html   # the page for a web browser
 ```
 
 PyPI may lag behind the releases: `axross-markdown --version` says which one pip gave you. The
-wheel of this release, 0.17.5, straight from GitHub:
+wheel of this release, 0.17.6, straight from GitHub:
 
 ```sh
-pip install https://github.com/c0decave/axross-markdown/releases/download/v0.17.5/axross_markdown-0.17.5-py3-none-any.whl
+pip install https://github.com/c0decave/axross-markdown/releases/download/v0.17.6/axross_markdown-0.17.6-py3-none-any.whl
 ```
 
-To check it first, download `axross_markdown-0.17.5-py3-none-any.whl`, `SHA256SUMS` and `SHA256SUMS.sig` from the
-[release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.5), check the signature
-and the sums ([how](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#checking-a-download-by-hand)), then `pip install ./axross_markdown-0.17.5-py3-none-any.whl`.
+To check it first, download `axross_markdown-0.17.6-py3-none-any.whl`, `SHA256SUMS` and `SHA256SUMS.sig` from the
+[release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.6), check the signature
+and the sums ([how](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#checking-a-download-by-hand)), then `pip install ./axross_markdown-0.17.6-py3-none-any.whl`.
 
 Or a one-file program without Python - Linux (also as an AppImage), macOS (also as a disk
 image) and Windows - from the [latest release](https://github.com/c0decave/axross-markdown/releases/latest);

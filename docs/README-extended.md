@@ -13,6 +13,7 @@ beside the text, following the typing. A link to another Markdown file opens it;
 link opens in the browser only after a question that shows its real address.
 
 - [The window: keys](#the-window-keys)
+- [Started from a terminal](#started-from-a-terminal)
 - [Export and print](#export-and-print)
 - [Themes](#themes)
 - [In the terminal: axross-mdcat](#in-the-terminal-axross-mdcat)
@@ -41,10 +42,31 @@ link opens in the browser only after a question that shows its real address.
 | Alt+V | The View menu: the page's theme, the window's theme |
 | Alt+H | The Help menu: Check for Updates…, Updates |
 | Ctrl+M | Maximise the window, or back |
+| Ctrl+Q | Quit: every window closes - the editor asks about unsaved changes first, Cancel keeps all (in the editor: *File → Quit*; *File → Close Window* is Ctrl+Shift+W) |
 
 A right click on a code block copies the block as written; on a heading, a link to it as
 GitHub writes it (`#the-heading`). The outline (the button *Outline*) jumps to a heading;
 a window narrower than 700 pixels hides it until asked for.
+
+## Started from a terminal
+
+`axross-markdown README.md` in a shell gives the prompt back at once: the window starts
+itself again in a session of its own (closing the terminal does not close it); its messages
+go to its log file (`~/.local/state/axross-markdown/logs/`), nothing to the terminal. The
+terminal waits until the window is shown; a window that cannot start at all (no display,
+a library missing) starts again in the terminal, where its error is said. It stays in the
+terminal:
+
+- with `--foreground` (`-F`), `--debug` (debug messages, on the terminal too) or
+  `--verbose` (the log on the terminal too);
+- when neither the output nor the errors go to a terminal (a desktop entry, a file
+  manager, a script reading what it says), and on Linux without `DISPLAY`,
+  `WAYLAND_DISPLAY` or `QT_QPA_PLATFORM` (an SSH login without X forwarding);
+- on Windows, where the one-file program is a windowed program the console does not
+  wait for.
+
+`--term`, `--html`, `--help`, `--version` and the update options never start a window and
+never go to the background.
 
 ## Export and print
 
@@ -265,11 +287,11 @@ pip install axross-markdown              # or: pipx install axross-markdown
 ```
 
 - **PyPI may lag behind the releases** (`axross-markdown --version` says which one pip gave you).
-  Every release carries its wheel; this one's, 0.17.5:
-  `pip install https://github.com/c0decave/axross-markdown/releases/download/v0.17.5/axross_markdown-0.17.5-py3-none-any.whl` - or, checked first: download `axross_markdown-0.17.5-py3-none-any.whl`,
+  Every release carries its wheel; this one's, 0.17.6:
+  `pip install https://github.com/c0decave/axross-markdown/releases/download/v0.17.6/axross_markdown-0.17.6-py3-none-any.whl` - or, checked first: download `axross_markdown-0.17.6-py3-none-any.whl`,
   `SHA256SUMS` and `SHA256SUMS.sig` from the
-  [release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.5), check them
-  ([Checking a download by hand](#checking-a-download-by-hand)) and `pip install ./axross_markdown-0.17.5-py3-none-any.whl`.
+  [release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.6), check them
+  ([Checking a download by hand](#checking-a-download-by-hand)) and `pip install ./axross_markdown-0.17.6-py3-none-any.whl`.
 - **Python 3.11 or newer** with PyQt6 6.6 or newer, markdown-it-py, mdit-py-plugins,
   Pygments and Pillow (installed with it). Bare addresses are linked as GitHub links them
   without more (the extra `linkify` adds nothing since 0.17.5).

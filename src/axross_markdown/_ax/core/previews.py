@@ -58,7 +58,6 @@ import hashlib
 import io
 import logging
 import os
-import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -697,10 +696,27 @@ _QT_SVG_FORMATS: frozenset[str] = frozenset({"svg", "svgz"})
 _QT_REFUSED_FORMATS: frozenset[str] = frozenset({"pdf"})
 
 
+def _starts_as_pdf(abs_path: str) -> bool:
+    """Whether *abs_path* begins as a PDF does (``%PDF``, what Qt's own pdf
+    image plugin looks for)."""
+    try:
+        with open(abs_path, "rb") as fh:
+            return fh.read(4) == b"%PDF"
+    except OSError:
+        return False
+
+
 def _content_format(abs_path: str) -> str:
     """The image format Qt reads from the first bytes of *abs_path*
     (``"png"``, ``"svg"``, ``"pdf"``... or ``""``): the plugins' cheap
-    content checks only, nothing is decoded."""
+    content checks only, nothing is decoded.
+
+    A PDF is found by its first bytes here too: Qt knows one only through
+    its pdf image plugin, which Debian ships apart from QtPdf
+    (qt6-image-formats-plugin-pdf) - without it a PDF named x.png went
+    to Pillow and ended as "cannot identify image file"."""
+    if _starts_as_pdf(abs_path):
+        return "pdf"
     try:
         from PyQt6.QtGui import QImageReader
     except ImportError as exc:  # pragma: no cover

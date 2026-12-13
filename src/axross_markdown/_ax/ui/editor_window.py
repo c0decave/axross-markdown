@@ -43,8 +43,9 @@ from PyQt6.QtWidgets import (
 from axross_markdown._ax.core import text_search
 from axross_markdown._ax.core.i18n import format_count, tr
 from axross_markdown._ax.core.remote_name import sanitize_for_display as _shown
-from axross_markdown._ax.core.text_document import TextDocument
+from axross_markdown._ax.core.text_document import TextDocument, write_ticket
 from axross_markdown._ax.ui.code_editor import TEXT_ONLY, language_for
+from axross_markdown._ax.ui.off_gui import Cancelled
 from axross_markdown._ax.ui.editor_text import FOLD_LINE_CHARS, BigTextEditor, long_lines
 from axross_markdown._ax.ui.scan_job import ScanJob
 from axross_markdown._ax.ui.icon_provider import set_window_icon
@@ -65,6 +66,11 @@ WRAP_LINE_CHARS = FOLD_LINE_CHARS
 #: well (Edit Anyway makes it writable): each keypress in it costs most of
 #: a second, a 6 MB one 4 s.
 READ_ONLY_LINE_CHARS = 1_000_000
+#: A read or check of a tab's file, at most (s).
+IO_TIMEOUT_S = 120.0
+#: The write of a save, at most (s): past it the tab stays modified and the
+#: save is said not ended (it may still end in the background).
+SAVE_TIMEOUT_S = 600.0
 #: The preview's picture is kept at most this long while its page is made
 #: anew after typing (then shown whatever it is), and this long after the
 #: place typed at was asked for (its part may be laid out a turn later).
@@ -112,6 +118,8 @@ REGEX_SECONDS = 3.0
 REPLACE_SECONDS = 20.0
 #: A selection up to this long is what Find… looks for.
 FIND_FROM_SELECTION_CHARS = 1000
+#: Presses of Find Next, Replace ... kept while a search runs (they follow it).
+QUEUED_SEARCHES = 50
 
 
 class _Offsets:
@@ -195,6 +203,16 @@ class EditorTab(QWidget):
         self.long_line = False
         self.read_only = read_only
         self.loading = False
+        #: How often the tab's format (its encoding, its line endings) was
+        #: changed - part of revision(): a change of it during a save is no
+        #: part of the file (N7-L7).
+        self.format_changes = 0
+        #: The revision() the file holds when it is not the undo stack's
+        #: clean point: a save took the text at it while edits came in, and
+        #: the clean point stayed at an older text - an undo back to that
+        #: one read "unmodified" while the file held another (release review
+        #: 0.15.186, N7-M2). None: the clean point is what was written.
+        self.written: tuple[int, int] | None = None
         #: Steps the text was zoomed by (the preview follows them).
         self.zoom_steps = 0
         self.editor = BigTextEditor(self)
@@ -260,12 +278,13 @@ class EditorTab(QWidget):
         # are painted, 0.2 s after every key - the preview was made a second time for it)
         self.editor.document().contentsChange.connect(self._contents_changed)
 
-    def _modification_changed(self, modified: bool) -> None:
+    def _modification_changed(self, _modified: bool) -> None:
         if not self.loading:  # (a text going in is no change of the user's)
-            self.modified_changed.emit(modified)
+            self.modified_changed.emit(self.is_modified())
 
     def _text_loaded(self) -> None:
         self.loading = False
+        self.written = None  # (the file's text, read anew: the clean point)
         self.editor.document().setModified(False)
         self.modified_changed.emit(False)
         if self.previewing:
@@ -398,8 +417,22 @@ class EditorTab(QWidget):
             return self.untitled_name
         return posixpath.basename(self.path.replace("\\", "/")) or self.path
 
+    def revision(self) -> tuple[int, int]:
+        """The state of the tab's text and format: it changes with every edit
+        (an undo too) and every change of the encoding or line endings."""
+        return self.editor.changes, self.format_changes
+
     def is_modified(self) -> bool:
-        return not self.loading and self.editor.document().isModified()
+        """The tab's text (or format) is not what its file holds as far as is
+        known: by the undo stack's clean point - or, when a save wrote a text
+        that edits had already gone past (written), by the revision: an undo
+        back to exactly the written text reads modified too, never the other
+        way round."""
+        if self.loading:
+            return False
+        if self.written is not None and self.revision() != self.written:
+            return True
+        return self.editor.document().isModified()
 
     def set_read_only(self, read_only: bool) -> None:
         self.read_only = read_only
@@ -410,7 +443,11 @@ class EditorTab(QWidget):
                 self.long_line_note.hide()
 
     def mark_modified(self) -> None:
+        """The format changed (Format > Encoding, Line Endings): modified, and
+        a save that took the text before it does not count as its save."""
+        self.format_changes += 1
         self.editor.document().setModified(True)
+        self.modified_changed.emit(self.is_modified())
 
     def blocks(self) -> list[str]:
         """The text's lines as the file is to hold them (a folded line whole)."""
@@ -499,8 +536,10 @@ class FindBar(QWidget):
     user typed as it is (no Regex) is searched a window at a time on a
     worker thread (core.text_search), a regular expression in a child
     process that is ended past REGEX_SECONDS (core.lex_worker.find) - one
-    that backtracks without end froze the window for good. The window is
-    painted meanwhile (ui.off_gui); keys and clicks wait."""
+    that backtracks without end froze the window for good. It runs in the
+    background (ui.background_task): the window takes every key meanwhile,
+    and a Find Next pressed during it follows it - under a wait's note
+    those presses were lost (release review 0.15.186, N7-M3)."""
 
     def __init__(self, window: "EditorWindow") -> None:
         super().__init__(window)
@@ -542,9 +581,21 @@ class FindBar(QWidget):
         #: (the document, its revision, the text searched, its offsets): the
         #: text is read once for all the searches of a text unchanged.
         self._read: tuple | None = None
+        #: A search runs (in the background); the presses meanwhile, to run after
+        #: it: (the tab pressed in, the press).
+        self._running = False
+        self._queue: list = []
+        #: What the last search ended with (find_next: found; replace_all: the count).
+        self.last_result = None
 
     def close_bar(self) -> None:
-        """Esc, or the bar's x: the bar gone, the keys back in the text."""
+        """Esc, or the bar's x: the bar gone, the keys back in the text - and
+        the presses kept behind a search dropped (they went on moving the
+        selection under the typing, a kept Replace All still replaced: final
+        release review 1, U8-M1). The search running is not stopped: it is
+        the one asked for (Replace All then Esc replaces), and the note's
+        Cancel stops it."""
+        self.drop_queued()
         self.hide()
         self._read = None  # (the text read for the searches: let go of)
         tab = self._window.current_tab()
@@ -572,33 +623,111 @@ class FindBar(QWidget):
             self.message.setText(tr("Bad regex: {error}").format(error=exc))
             return None
 
-    def _text_of(self, editor) -> tuple[str, "_Offsets"]:
-        """The text find searches (toPlainText(): a no-break space is a
-        space there) and its offsets - read once per state of the document."""
+    # -- one search at a time; the presses meanwhile follow it -----------------------------
+
+    @property
+    def searching(self) -> bool:
+        """A search (or replacement) of the bar runs - in the background."""
+        return self._running
+
+    def drop_queued(self, *_args) -> None:
+        """Drop the presses kept behind the search running: Esc, the note's
+        Cancel, a tab switch (currentChanged) - none of them runs after it."""
+        self._queue.clear()
+
+    def _job(self, job, queued):
+        """Run *job(ended)* - it calls ``ended(value)`` once, now or later;
+        returns the value when it ended here, else None. A press while one
+        runs is kept (*queued()*, in order, at most QUEUED_SEARCHES) and
+        runs after it: F3 pressed while a search of a big text ran reached
+        its note and was lost (release review 0.15.186, N7-M3) - in the
+        tab it was pressed in only (U8-M1)."""
+        if self._running:
+            if len(self._queue) < QUEUED_SEARCHES:
+                self._queue.append((self._window.current_tab(), queued))
+            return None
+        self._running = True
+        out: list = []
+
+        def ended(value) -> None:
+            if out:
+                return
+            out.append(value)
+            self.last_result = value
+            self._running = False
+            if self._queue and not sip.isdeleted(self):
+                QTimer.singleShot(0, self._next_queued)
+
+        try:
+            job(ended)
+        except BaseException:
+            if not out:
+                self._running = False
+            raise
+        return out[0] if out else None
+
+    def _next_queued(self) -> None:
+        if self._running or sip.isdeleted(self):
+            return
+        while self._queue:
+            tab, queued = self._queue.pop(0)
+            if tab is self._window.current_tab():  # (another tab now: not searched there)
+                queued()
+                return
+
+    def _text_then(self, tab, then, stop) -> None:
+        """*then(text, offsets)*: the text find searches (toPlainText(): a
+        no-break space is a space there) and its offsets - read once per
+        state of the document; a big text a slice a turn (the window takes
+        input meanwhile). *stop(message)* when it could not be read."""
+        editor = tab.editor
         document = editor.document()
         read = self._read
         if read is not None and read[0] is document and read[1] == editor.changes:
-            return read[2], read[3]
-        stamp, count = editor.changes, document.characterCount() - 1
-        if editor.big:
-            # (a big text: read a slice a turn, made what find searches off this thread)
-            def shape(raw: str):
-                text = raw.replace("\u2028", "\n").replace("\u00a0", " ")
-                return text, _Offsets(text, same=len(text) == count)
-
-            text, offsets = self._window._read(self._window.current_tab(), shape, "\n", False)  # noqa: SLF001
-        else:
+            then(read[2], read[3])
+            return
+        count = document.characterCount() - 1
+        if not editor.big:
             text = editor.toPlainText()
             offsets = _Offsets(text, same=len(text) == count)
-        self._read = (document, stamp, text, offsets)
-        return text, offsets
+            self._read = (document, editor.changes, text, offsets)
+            then(text, offsets)
+            return
 
-    def _ask(self, op: str, pattern: re.Pattern, text: str, **more):
+        # (a big text: a slice a turn, made what find searches off this thread)
+        def shape(raw: str):
+            text = raw.replace("\u2028", "\n").replace("\u00a0", " ")
+            return text, _Offsets(text, same=len(text) == count)
+
+        began = editor.changes
+
+        def got(result, stamp) -> None:
+            if sip.isdeleted(self) or sip.isdeleted(editor):
+                stop(None)
+                return
+            text, offsets = result
+            if stamp[0] != began:
+                offsets = _Offsets(text)  # (edited while it was read: the count above is not its)
+            self._read = (document, stamp[0], text, offsets)
+            then(text, offsets)
+
+        def failed(exc: BaseException) -> None:
+            if isinstance(exc, Cancelled):
+                self.drop_queued()  # (the note's Cancel: nothing kept runs after it)
+                stop(tr("The search was cancelled."))
+            else:
+                stop(tr("The search could not be run: {error}").format(error=exc))
+
+        self._window._read_then(tab, shape, got, failed, "\n", False)  # noqa: SLF001
+
+    def _ask(self, op: str, pattern: re.Pattern, text: str, then, stop, **more) -> None:
         """One search: ``op`` "next" / "previous" (a span or None), "all"
-        (pieces, count) or "one" (the replacement or None). Raises
-        _SearchStopped (said in the bar already) and re.error (a bad
-        replacement)."""
-        from axross_markdown._ax.ui.off_gui import run_off_gui
+        (pieces, count) or "one" (the replacement or None) - *then(answer)*;
+        a short literal one at once, any other in the background (a thread;
+        a regular expression in a child process ended past its time).
+        *stop(message)* when it ended without an answer (cancelled, too
+        slow, a bad replacement: said)."""
+        from axross_markdown._ax.ui import background_task
 
         literal = not self.regex.isChecked()
         width = len(self.find_edit.text()) if literal else None
@@ -613,12 +742,40 @@ class FindBar(QWidget):
                 return text_search.replacements(pattern, text, None, template, width)
             return text_search.replace_one(pattern, text, None, template)
 
+        def bad(exc: BaseException) -> None:
+            if isinstance(exc, re.error):
+                stop(tr("Bad replacement: {error}").format(error=exc))
+            elif isinstance(exc, _SearchStopped):
+                stop(tr("The search took longer than {n} s and was stopped.").format(
+                    n=format(seconds, "g")))
+            elif isinstance(exc, TimeoutError):
+                stop(tr("The search took longer than {n} s and was stopped.").format(
+                    n=format(limit, "g")))
+            else:
+                stop(tr("The search could not be run: {error}").format(error=exc))
+
+        def cancelled() -> None:
+            self.drop_queued()  # (the note's Cancel: nothing kept runs after it)
+            stop(tr("The search was cancelled."))
+
         if literal:
+            seconds = limit = IO_TIMEOUT_S
             # (a short text at once: a thread and an event loop of its own cost more than the search)
-            return here() if len(text) <= INLINE_SEARCH_CHARS else run_off_gui(here)
+            if len(text) <= INLINE_SEARCH_CHARS:
+                try:
+                    answer = here()
+                except re.error as exc:
+                    bad(exc)
+                    return
+                then(answer)
+                return
+            background_task.start(self, here, then, failed=bad, on_cancel=cancelled,
+                                  timeout=seconds, text=tr("Searching…"), title=tr("Find"))
+            return
         request = {"op": op, "source": self.find_edit.text(), "case": self.case.isChecked(),
                    "whole_word": self.whole_word.isChecked(), "text": text, **more}
         seconds = REPLACE_SECONDS if op == "all" else REGEX_SECONDS
+        limit = seconds + 30
 
         def child():
             from axross_markdown._ax.core import lex_worker
@@ -632,145 +789,218 @@ class FindBar(QWidget):
                 log.warning("The search could not be run: %s", exc)
                 return {"error": "child", "text": str(exc)}
 
-        try:
-            answer = run_off_gui(child)
-        except _SearchStopped:
-            self.message.setText(tr("The search took longer than {n} s and was stopped.").format(
-                n=format(seconds, "g")))
-            raise
-        if answer.get("error") == "template":
-            raise re.error(answer.get("text") or "bad replacement")
-        if "error" in answer:
-            self.message.setText(tr("The search could not be run: {error}").format(
-                error=answer.get("text") or answer["error"]))
-            raise _SearchStopped
-        if op == "all":
-            return [tuple(piece) for piece in answer["pieces"]], answer["count"]
-        if op == "one":
-            return answer.get("new")
-        span = answer.get("span")
-        return tuple(span) if span else None
+        def answered(answer) -> None:
+            if answer.get("error") == "template":
+                bad(re.error(answer.get("text") or "bad replacement"))
+                return
+            if "error" in answer:
+                stop(tr("The search could not be run: {error}").format(
+                    error=answer.get("text") or answer["error"]))
+                return
+            if op == "all":
+                then(([tuple(piece) for piece in answer["pieces"]], answer["count"]))
+                return
+            if op == "one":
+                then(answer.get("new"))
+                return
+            span = answer.get("span")
+            then(tuple(span) if span else None)
 
-    def find_next(self, backwards: bool = False) -> bool:
+        background_task.start(self, child, answered, failed=bad, on_cancel=cancelled,
+                              timeout=limit, text=tr("Searching…"), title=tr("Find"))
+
+    def find_next(self, backwards: bool = False) -> bool | None:
+        """Find the next (previous) match from the cursor and select it: True
+        / False when that is known at once (a short text), else None - the
+        search runs in the background and selects the match when it ends.
+        A press while one runs follows it."""
+        return self._job(lambda ended: self._find(backwards, ended),
+                         lambda: self.find_next(backwards))
+
+    def _find(self, backwards: bool, ended, tries: int = 3) -> None:
         tab = self._window.current_tab()
         pattern = self._pattern()
         if tab is None or pattern is None:
-            return False
+            ended(False)
+            return
         self.message.setText("")
         editor = tab.editor
-        try:
-            text, offsets = self._text_of(editor)
-        except OSError as exc:
-            self.message.setText(tr("The search could not be run: {error}").format(error=exc))
-            return False
-        cursor = editor.textCursor()
-        try:
-            if backwards:
-                span = self._ask("previous", pattern, text, start=offsets.to_py(cursor.selectionStart()))
-            else:
-                span = self._ask("next", pattern, text, start=offsets.to_py(cursor.selectionEnd()))
-        except _SearchStopped:
-            return False
-        if sip.isdeleted(self) or sip.isdeleted(editor):
-            return False
-        now = self._text_of(editor)[0]
-        if span is None or (now is not text and now != text):  # (the text changed meanwhile: not its place)
-            self.message.setText(tr("Not found"))
-            return False
-        cursor = editor.textCursor()
-        cursor.setPosition(offsets.to_qt(span[0]))
-        cursor.setPosition(offsets.to_qt(span[1]), QTextCursor.MoveMode.KeepAnchor)
-        editor.setTextCursor(cursor)
-        return True
 
-    def replace_one(self) -> bool:
+        def stop(message) -> None:
+            if message and not sip.isdeleted(self):
+                self.message.setText(message)
+            ended(False)
+
+        def with_text(text, offsets) -> None:
+            if sip.isdeleted(self) or sip.isdeleted(editor):
+                ended(False)
+                return
+            cursor = editor.textCursor()
+            seen = editor.changes
+            start = offsets.to_py(cursor.selectionStart() if backwards else cursor.selectionEnd())
+
+            def found(span) -> None:
+                if sip.isdeleted(self) or sip.isdeleted(editor):
+                    ended(False)
+                    return
+                if editor.changes != seen:
+                    # (the text changed meanwhile: the span is not its place - searched again)
+                    if tries > 1:
+                        self._find(backwards, ended, tries - 1)
+                    else:
+                        stop(tr("The text changed during the search; search again."))
+                    return
+                if span is None:
+                    stop(tr("Not found"))
+                    return
+                cursor = editor.textCursor()
+                cursor.setPosition(offsets.to_qt(span[0]))
+                cursor.setPosition(offsets.to_qt(span[1]), QTextCursor.MoveMode.KeepAnchor)
+                editor.setTextCursor(cursor)
+                ended(True)
+
+            self._ask("previous" if backwards else "next", pattern, text, found, stop, start=start)
+
+        self._text_then(tab, with_text, stop)
+
+    def replace_one(self) -> bool | None:
+        """Replace the selected match, then find the next one: as find_next()."""
+        return self._job(self._replace_one, self.replace_one)
+
+    def _replace_one(self, ended) -> None:
         tab = self._window.current_tab()
         pattern = self._pattern()
         if tab is None or pattern is None or tab.read_only or tab.editor.busy:
-            return False
-        cursor = tab.editor.textCursor()
+            ended(False)
+            return
+        editor = tab.editor
+        cursor = editor.textCursor()
         # As find saw it: a match across a line break is "\n" there, U+2029 here.
         selected = cursor.selectedText().translate(_AS_PLAIN_TEXT)
-        if selected:
-            try:
-                new = self._ask("one", pattern, selected, template=self._replacement())
-            except _SearchStopped:
-                return False
-            except re.error as exc:
-                self.message.setText(tr("Bad replacement: {error}").format(error=exc))
-                return False
-            if new is not None and not sip.isdeleted(tab.editor):
-                tab.editor.textCursor().insertText(new)
-        return self.find_next()
+
+        def then_find() -> None:
+            self._find(False, ended)
+
+        if not selected:
+            then_find()
+            return
+        anchor, position, seen = cursor.anchor(), cursor.position(), editor.changes
+
+        def stop(message) -> None:
+            if message and not sip.isdeleted(self):
+                self.message.setText(message)
+            ended(False)
+
+        def got(new) -> None:
+            if sip.isdeleted(self) or sip.isdeleted(editor):
+                ended(False)
+                return
+            if new is not None:
+                now = editor.textCursor()
+                if editor.changes != seen or (now.anchor(), now.position()) != (anchor, position):
+                    stop(tr("The text changed meanwhile: nothing replaced."))
+                    return
+                now.insertText(new)
+            then_find()
+
+        self._ask("one", pattern, selected, got, stop, template=self._replacement())
 
     def _replacement(self) -> str:
         """The replacement: as it is without Regex, else ``re``'s template."""
         return self.replace_edit.text()
 
-    def replace_all(self) -> int:
-        """Replace every match as one undo step; returns the count (of a big
-        text: the matches found - they are put in a part a turn of the
-        event loop, the bar says when it is done)."""
+    def replace_all(self) -> int | None:
+        """Replace every match as one undo step; returns the count when it is
+        known at once (of a big text: the matches found - they are put in a
+        part a turn of the event loop, the bar says when it is done), else
+        None: the search runs in the background, the bar says the count."""
+        return self._job(self._replace_all, self.replace_all)
+
+    def _replace_all(self, ended) -> None:
         tab = self._window.current_tab()
         pattern = self._pattern()
         if tab is None or pattern is None or tab.read_only or tab.editor.busy:
-            return 0
+            ended(0)
+            return
         editor = tab.editor
+        limit = editor.fold_limit
+
+        def stop(message) -> None:
+            if message and not sip.isdeleted(self):
+                self.message.setText(message)
+            ended(0)
+
+        def failed(exc: BaseException) -> None:
+            if isinstance(exc, Cancelled):
+                self.drop_queued()  # (the note's Cancel: nothing kept runs after it)
+                stop(tr("The replacement was cancelled; nothing was changed."))
+            else:
+                stop(tr("The search could not be run: {error}").format(error=exc))
+
         # The blocks' own text, not toPlainText(): that one turns no-break
         # spaces into spaces and U+2028 into "\n", and what is between two
         # matches near each other is written back with them.
-        stamp = editor.changes
-        try:
-            text = self._window._read(tab, lambda raw: raw, "\n", False)  # noqa: SLF001 - the window reads its tabs
-        except OSError as exc:
-            self.message.setText(tr("The search could not be run: {error}").format(error=exc))
-            return 0
-        offsets = _Offsets(text, same=len(text) == editor.document().characterCount() - 1)
-        limit = editor.fold_limit
-        try:
-            pieces, count = self._ask("all", pattern, text, template=self._replacement())
-            whole = None
-            if count and limit is not None:
+        def read(text, stamp) -> None:
+            if sip.isdeleted(self) or sip.isdeleted(editor):
+                ended(0)
+                return
+            offsets = _Offsets(text, same=len(text) == editor.document().characterCount() - 1)
+
+            def searched(answer) -> None:
+                pieces, count = answer
+                if not count or limit is None:
+                    apply(pieces, count, None)
+                    return
+
                 # (lines joined into one too long to lay out - every line break replaced by
                 # nothing: the text is set anew, that line folded)
-                from axross_markdown._ax.ui.off_gui import run_off_gui
-
                 def joined():
                     new = text_search.replaced(text, pieces)
                     return new if long_lines(new, limit) else None
 
-                whole = joined() if len(text) <= INLINE_SEARCH_CHARS else run_off_gui(joined)
-        except _SearchStopped:
-            return 0
-        except re.error as exc:
-            self.message.setText(tr("Bad replacement: {error}").format(error=exc))
-            return 0
-        if sip.isdeleted(self) or sip.isdeleted(editor):
-            return 0
-        if not count:
-            self.message.setText(tr("{n} replaced").format(n=0))
-            return 0
-        if editor.busy or editor.changes != stamp:
-            self.message.setText(tr("The text changed meanwhile: nothing replaced."))
-            return 0
+                if len(text) <= INLINE_SEARCH_CHARS:
+                    apply(pieces, count, joined())
+                    return
+                from axross_markdown._ax.ui import background_task
 
-        def done() -> None:
-            if not sip.isdeleted(self):
-                self.message.setText(tr("{n} replaced").format(n=count))
+                background_task.start(
+                    self, joined, lambda whole: apply(pieces, count, whole), failed=failed,
+                    on_cancel=lambda: failed(Cancelled()), timeout=IO_TIMEOUT_S,
+                    text=tr("Replacing…"), title=tr("Find"))
 
-        self.message.setText(tr("Replacing {n}…").format(n=count))
-        if whole is not None:
-            whole = editor.unfold_marks(whole)  # (a folded line is its mark there: put back whole)
-            if whole is None:
-                self.message.setText(tr("The text changed meanwhile: nothing replaced."))
-                return 0
-            editor.replace_range(0, editor.document().characterCount() - 1, whole, done)
-        else:
-            editor.apply_edits([(offsets.to_qt(start), offsets.to_qt(end), new) for start, end, new in pieces],
-                               done)
-        if len(text) <= INLINE_SEARCH_CHARS:
-            editor.finish_now()  # (a short text: replaced when this returns)
-        return count
+            def apply(pieces, count, whole) -> None:
+                if sip.isdeleted(self) or sip.isdeleted(editor):
+                    ended(0)
+                    return
+                if not count:
+                    self.message.setText(tr("{n} replaced").format(n=0))
+                    ended(0)
+                    return
+                if editor.busy or tab.revision() != stamp:
+                    stop(tr("The text changed meanwhile: nothing replaced."))
+                    return
+
+                def done() -> None:
+                    if not sip.isdeleted(self):
+                        self.message.setText(tr("{n} replaced").format(n=count))
+
+                self.message.setText(tr("Replacing {n}…").format(n=count))
+                if whole is not None:
+                    whole = editor.unfold_marks(whole)  # (a folded line is its mark there: put back whole)
+                    if whole is None:
+                        stop(tr("The text changed meanwhile: nothing replaced."))
+                        return
+                    editor.replace_range(0, editor.document().characterCount() - 1, whole, done)
+                else:
+                    editor.apply_edits([(offsets.to_qt(start), offsets.to_qt(end), new)
+                                        for start, end, new in pieces], done)
+                if len(text) <= INLINE_SEARCH_CHARS:
+                    editor.finish_now()  # (a short text: replaced when this returns)
+                ended(count)
+
+            self._ask("all", pattern, text, searched, stop, template=self._replacement())
+
+        self._window._read_then(tab, lambda raw: raw, read, failed, "\n", False)  # noqa: SLF001 - the window reads its tabs
 
 
 def program_name() -> str:
@@ -795,6 +1025,16 @@ class EditorWindow(QMainWindow):
         set_window_icon(self, "edit")
         # Files being read in the background: (backend, path, job).
         self._loads: list[tuple[object, str, ScanJob]] = []
+        #: Tabs with a read or write of their file under way (_io): disabled
+        #: meanwhile, never saved twice at once, closed only once it ended.
+        self._busy: dict[int, int] = {}
+        #: The writes under way per tab (id), as core.text_document tickets:
+        #: Close Anyway gives them up (N7-L1).
+        self._tickets: dict[int, list] = {}
+        #: Tabs (id) whose Ctrl+S came while they were saving: saved again after it.
+        self._queued_saves: set[int] = set()
+        #: The window closes once the saves its close asked for have ended.
+        self._close_after_saves = False
         #: Loads started read-only (View) that an Edit asked for meanwhile.
         self._edit_wanted: list[tuple[object, str, ScanJob]] = []
         self.setWindowTitle(tr("Editor") + " — " + program_name())
@@ -807,6 +1047,8 @@ class EditorWindow(QMainWindow):
         self.tabs.currentChanged.connect(lambda _i: self._update_status())
         self.find_bar = FindBar(self)
         self.find_bar.hide()
+        # (presses kept for the tab left are not run in the next one: U8-M1)
+        self.tabs.currentChanged.connect(self.find_bar.drop_queued)
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -860,6 +1102,17 @@ class EditorWindow(QMainWindow):
         self._action(file_menu, "&Reload", lambda: self.reload_current())
         file_menu.addSeparator()
         self._action(file_menu, "&Close Tab", lambda: self.close_tab(self.tabs.currentIndex()), "Ctrl+W")
+        # The window's [x] as a menu entry and a key (a tiling window manager
+        # draws no title bar): close() - every unsaved tab asks (closeEvent).
+        self.close_window_action = self._action(file_menu, "Close &Window", lambda: self.close(),
+                                                "Ctrl+Shift+W")
+        file_menu.addSeparator()
+        # Ctrl+Q, not StandardKey.Quit: that one is empty on Windows, and
+        # axross's main window has Ctrl+Q too (macOS reads it as Cmd+Q).
+        self.quit_action = self._action(file_menu, "&Quit", lambda: self.quit_program(), "Ctrl+Q")
+        self.quit_action.setMenuRole(QAction.MenuRole.QuitRole)
+        self.quit_action.setStatusTip(
+            tr("Quit {name}; unsaved changes are asked about first").format(name=program_name()))
         edit = bar.addMenu(tr("&Edit"))
         for text, name, shortcut in (("&Undo", "undo", "Ctrl+Z"), ("&Redo", "redo", "Ctrl+Y"),
                                      ("Cu&t", "cut", "Ctrl+X"), ("&Copy", "copy", "Ctrl+C"),
@@ -888,6 +1141,22 @@ class EditorWindow(QMainWindow):
         encodings = fmt.addMenu(tr("En&coding"))
         for label, codec, bom in ENCODINGS:
             self._action(encodings, label, lambda _c=False, c=codec, b=bom: self.set_encoding(c, bom=b))
+
+    def quit_program(self) -> bool | None:
+        """File > Quit (Ctrl+Q). Inside axross - a main window owns this
+        window - it is axross's own Quit: the main window's close, which asks
+        in turn about phone writes, unsaved scripts, running transfers,
+        keyring writes, this window's unsaved tabs, then the editor and
+        viewer windows of their own and FUSE mounts. A No or Cancel stops it
+        there; what closed before (this window, when a later window's
+        question is cancelled) stays closed. On its own (axross-markdown) it
+        is quit_windows(), and returns what that returns. Inside axross:
+        whether the main window closed - False also while the editor's save
+        runs, axross closing once it is written (_quit_after_editor)."""
+        owner = self.parentWidget()
+        if owner is not None:
+            return owner.window().close()
+        return quit_windows()
 
     def _editor_call(self, name: str) -> None:
         tab = self.current_tab()
@@ -1148,25 +1417,65 @@ class EditorWindow(QMainWindow):
                 moved += 1
         return moved
 
-    def save_tab(self, tab: EditorTab) -> bool:
+    def save_tab(self, tab: EditorTab, done=None) -> bool | None:
+        """Save *tab* to its file - in the background (_io): the conflict
+        check and the write are one call there, so no Cancel can skip the
+        check (N5-M1). True / False when that is known at once, else None:
+        *done(saved)* is told when it has ended."""
+        def end(saved: bool) -> bool:
+            if done is not None:
+                done(saved)
+            return saved
+
         if tab.read_only:
             self.statusBar().showMessage(tr("{name} is open read-only").format(name=tab.name), 4000)
-            return False
+            return end(False)
         if self._still_going_in(tab):
-            return False
+            return end(False)
+        if self._busy.get(id(tab)):
+            # A second Ctrl+S while one saves: saved again once it has ended
+            # (what was typed meanwhile), not just refused (N7-L8).
+            self._queued_saves.add(id(tab))
+            self.statusBar().showMessage(tr(
+                "{name} is being saved; it is saved again once that has ended.").format(
+                name=tab.name), 4000)
+            return end(False)
         if tab.untitled:
-            return self.save_as(tab)
-        stamp = tab.editor.changes
-        try:
-            blocks = self._blocks_of(tab)  # the text, read here: the widget is the GUI thread's
-        except OSError as exc:
-            self.statusBar().showMessage(tr("{name} was not saved: {error}").format(name=tab.name, error=exc), 6000)
-            return False
-        if self._gone(tab):
-            return False
+            return self.save_as(tab, done=done)
+        outcome: list[bool] = []
+
+        def finish(saved: bool) -> None:
+            outcome.append(end(saved))
+
+        release = self._mark_busy(tab)
+
+        def read(blocks: list[str], stamp) -> None:
+            release()
+            if self._gone(tab):
+                finish(False)
+                return
+            self._write_blocks(tab, blocks, stamp, finish)
+
+        def unread(exc: BaseException) -> None:
+            release()
+            if not self._gone(tab):
+                self.statusBar().showMessage(tr("{name} was not saved: {error}").format(
+                    name=tab.name, error=exc), 6000)
+            finish(False)
+            self._close_if_asked()
+
+        # The text, read here (the widget is the GUI thread's) - a big one a
+        # slice a turn, the keys typed meanwhile typed after it: it was read
+        # under a note that blocked the window, and they were lost (N7-M3).
+        self._blocks_then(tab, read, unread)
+        return outcome[0] if outcome and outcome[0] is False else None
+
+    def _write_blocks(self, tab: EditorTab, blocks: list[str], stamp, end) -> None:
+        """save_tab(): *blocks* - *tab*'s text at its revision *stamp* -
+        written to its file, after the checks and questions; *end(saved)*."""
         # What the user said yes to so far: each question is asked once, and
         # nothing is written before the last of them is answered.
-        said = {"force": False, "ask_gone": True, "ask_read_only": True}
+        said = {"force": False, "ask_gone": True, "ask_read_only": True, "ask_unchecked": True}
         questions = {
             "conflict": ("force", True, tr("File Changed"), tr(
                 "{path} was changed since it was opened. Overwrite it with your version?")),
@@ -1175,15 +1484,28 @@ class EditorWindow(QMainWindow):
                 "Create it again?")),
             "read-only": ("ask_read_only", False, tr("Read-Only File"), tr(
                 "{path} is marked read-only. Replace it anyway? It stays read-only.")),
+            # (it was written blind: N6-L6)
+            "unchecked": ("ask_unchecked", False, tr("Not Checked"), tr(
+                "Whether {path} was changed since it was opened could not be checked. "
+                "Save anyway?")),
         }
-        try:
-            while True:
-                result = self._io(tab, lambda: tab.document.save(blocks, **said))
-                if self._gone(tab):
-                    # The window or tab went meanwhile: no question to ask.
-                    return result == "saved"
-                if result not in questions:
-                    break
+
+        ticket = write_ticket(tab.backend, tab.path)
+
+        def attempt() -> None:
+            self._io(tab, lambda: tab.document.save(blocks, ticket=ticket, **said), "Writing",
+                     answered, not_saved, write=True, ticket=ticket)
+
+        def answered(result) -> None:
+            if self._gone(tab):
+                if result == "saved" and ticket.abandoned.is_set():
+                    self._landed_late(tab.document.backend, tab.document.path)
+                end(result == "saved")  # the window or tab went meanwhile: no question
+                return
+            if result == "abandoned":
+                end(False)  # (given up by Close Anyway before it wrote: nothing written)
+                return
+            if result in questions:
                 option, value, title, text = questions[result]
                 answer = QMessageBox.question(
                     self, title, as_written(text.format(path=tab.path)),
@@ -1191,66 +1513,107 @@ class EditorWindow(QMainWindow):
                     QMessageBox.StandardButton.No,
                 )
                 if answer != QMessageBox.StandardButton.Yes:
-                    return False
+                    end(False)
+                    return
                 said[option] = value
-        except UnicodeEncodeError as exc:
-            QMessageBox.critical(self, tr("Save"), tr(
-                "The text holds characters {encoding} cannot store; nothing was written. Choose "
-                "another encoding (Format → Encoding).\n{error}").format(
-                encoding=tab.document.encoding_name, error=exc))
-            return False
-        except Exception as exc:  # noqa: BLE001 - any failure is "not saved", never "saved"
-            # (an OSError, or a library error of a backend: escaping, it
-            # left Save-on-close accepted and the tab's edits were lost)
-            log.warning("Saving %s failed", tab.path, exc_info=not isinstance(exc, OSError))
-            if self._gone(tab):
-                return False
-            QMessageBox.critical(self, tr("Save"), tr("Cannot save {path}:\n{error}").format(
-                path=tab.path, error=exc))
-            return False
-        self._mark_saved(tab, stamp)
-        self._update_title(tab)
-        self._update_status()
-        self.statusBar().showMessage(tr("Saved {name}").format(name=tab.name), 3000)
-        self.saved.emit(tab.backend, tab.path)
-        return True
+                attempt()
+                return
+            self._mark_saved(tab, stamp)
+            self._update_title(tab)
+            self._update_status()
+            self.statusBar().showMessage(tr("Saved {name}").format(name=tab.name), 3000)
+            self.saved.emit(tab.backend, tab.path)
+            end(True)
 
-    def _read(self, tab: EditorTab, shape, between: str = "\u2029", whole: bool = True):
-        """*shape(text)* of *tab*'s text as its blocks hold it (*between*
-        two of them; a folded line whole - not *whole*: its mark, as in the
-        document) - of a big text read a slice a
-        turn, *shape* run off the GUI thread, the window painted meanwhile
-        (ui.off_gui: keys and clicks wait): all of 20 MB read and split
-        into its lines at once was a turn of 0.13 s. OSError when the text
-        was edited all the while."""
+        def not_saved(exc: BaseException) -> None:
+            if isinstance(exc, UnicodeEncodeError):
+                QMessageBox.critical(self, tr("Save"), tr(
+                    "The text holds characters {encoding} cannot store; nothing was written. "
+                    "Choose another encoding (Format → Encoding).\n{error}").format(
+                    encoding=tab.document.encoding_name, error=exc))
+                end(False)
+                return
+            # (any failure is "not saved", never "saved": an OSError, or a
+            # library error of a backend)
+            log.warning("Saving %s failed", tab.path, exc_info=not isinstance(exc, OSError))
+            if not self._gone(tab):
+                QMessageBox.critical(self, tr("Save"), self._not_saved_text(tab.path, exc))
+            end(False)
+
+        attempt()
+
+    def _landed_late(self, backend, path: str) -> None:
+        """A save given up by Close Anyway ended after all and wrote its text:
+        said (the box had said the file stays as it was), and every tab
+        open on that file asks before its next save overwrites it (the
+        conflict check sees it changed)."""
+        name = posixpath.basename(path.replace("\\", "/")) or path
+        log.warning("A save of %s given up by Close Anyway ended after all and replaced the file", path)
+        if sip.isdeleted(self):
+            return
+        self.statusBar().showMessage(tr(
+            "A save of {name} given up earlier ended after all and replaced the file.").format(
+            name=name), 10000)
+
+    def _blocks_then(self, tab: EditorTab, then, failed) -> None:
+        """*then(blocks, stamp)*: *tab*'s lines as its file is to hold them
+        (EditorTab.blocks()) and its revision() they are of - at once for a
+        text that is not big; a big one is read a slice a turn and split off
+        the GUI thread, the window takes input all the while. *failed(exc)*:
+        an OSError (edited all the while, closed) or Cancelled."""
+        self._read_then(tab, lambda raw: raw.split("\u2029"), then, failed)
+
+    @staticmethod
+    def _not_saved_text(path: str, exc: BaseException) -> str:
+        if isinstance(exc, TimeoutError):
+            return tr("{path} was not saved within {seconds} s; the write may still end in "
+                      "the background. The tab stays marked modified.").format(
+                path=path, seconds=f"{SAVE_TIMEOUT_S:g}")
+        return tr("Cannot save {path}:\n{error}").format(path=path, error=exc)
+
+    def _read_then(self, tab: EditorTab, shape, then, failed, between: str = "\u2029",
+                   whole: bool = True) -> None:
+        """*then(shape(text), stamp)*: *tab*'s text as its blocks hold it
+        (*between* two of them; a folded line whole - not *whole*: its mark,
+        as in the document) and the tab's revision() it is of. A text that is
+        not big at once, here; a big one read a slice a turn, the keys typed
+        meanwhile kept and typed after it, *shape* run off the GUI thread:
+        all of 20 MB read and split into its lines at once was a turn of
+        0.13 s - and a wait for it under a note that blocked the window
+        dropped every key typed then (release review 0.15.186, N7-M3).
+        *failed(exc)*: OSError (the text was edited all the while), or
+        Cancelled (its note's Cancel)."""
         editor = tab.editor
         if not editor.big:
             editor.finish_now()
             raw = editor.document().toRawText()
             if whole and editor.has_folds:
                 raw = editor.unfold_marks(raw)
-            return shape(raw if between == "\u2029" else raw.replace("\u2029", between))
-        import threading
+            then(shape(raw if between == "\u2029" else raw.replace("\u2029", between)), tab.revision())
+            return
+        from axross_markdown._ax.ui import background_task
 
-        from axross_markdown._ax.ui.off_gui import run_off_gui
+        name = tab.name
+        self.statusBar().showMessage(tr(
+            "Reading the text of {name}… (what is typed meanwhile follows)").format(name=name))
 
-        box: dict = {}
-        ready = threading.Event()
-        editor.read_text(lambda text: (box.update(text=text), ready.set()), between, whole)
+        def read(text) -> None:
+            if self._gone(tab):
+                failed(OSError("the tab was closed while its text was read"))
+                return
+            self.statusBar().clearMessage()
+            if text is None:
+                failed(OSError("the text was changed while it was read"))
+                return
+            stamp = tab.revision()  # (the text read is of now: nothing changed it in between)
+            task = background_task.start(
+                self, lambda: shape(text), lambda result: then(result, stamp), failed=failed,
+                on_cancel=lambda: failed(Cancelled()), timeout=IO_TIMEOUT_S,
+                text=tr("Reading the text of {name}…").format(name=name), title=tr("Editor"))
+            if task is None:
+                return  # (failed was told)
 
-        def work():
-            while not ready.wait(0.2):
-                if sip.isdeleted(editor):
-                    raise OSError("the tab was closed while its text was read")
-            if box["text"] is None:
-                raise OSError("the text was changed while it was read")
-            return shape(box["text"])
-
-        return run_off_gui(work)
-
-    def _blocks_of(self, tab: EditorTab) -> list[str]:
-        """*tab*'s lines as its file is to hold them (EditorTab.blocks(), a big text's off the GUI thread)."""
-        return self._read(tab, lambda raw: raw.split("\u2029"))
+        editor.read_text(read, between, whole, hold=True)
 
     def _still_going_in(self, tab: EditorTab) -> bool:
         """Whether *tab*'s text is not all there yet (a file being put in, a
@@ -1262,90 +1625,132 @@ class EditorWindow(QMainWindow):
             tr("{name} is still being put in; save it in a moment.").format(name=tab.name), 4000)
         return True
 
-    def save_as(self, tab: EditorTab | None = None) -> bool:
+    def save_as(self, tab: EditorTab | None = None, done=None) -> bool | None:
         """File > Save As…: *tab* (the current one) written to a file the
         user picks - on the local file system for a local or untitled tab,
         on the tab's own backend otherwise. An existing file asks before it
-        is replaced; the tab then is the new file."""
+        is replaced; the tab then is the new file. The check and the write
+        run in the background (_io): True / False when known at once, else
+        None and *done(saved)* later."""
+        def end(saved: bool) -> bool:
+            if done is not None:
+                done(saved)
+            return saved
+
         tab = tab if tab is not None else self.current_tab()
         if tab is None:
-            return False
+            return end(False)
         if tab.read_only:
             self.statusBar().showMessage(tr("{name} is open read-only").format(name=tab.name), 4000)
-            return False
-        if self._still_going_in(tab):
-            return False
+            return end(False)
+        if self._still_going_in(tab) or self._is_busy(tab):
+            return end(False)
         target = self._ask_save_path(tab)
         if target is None:
-            return False
+            return end(False)
         backend, path = target
         if not tab.untitled and path == tab.path and self._same_backend(backend, tab.backend):
-            return self.save_tab(tab)  # its own file: the conflict check of a plain save
+            return self.save_tab(tab, done=done)  # its own file: the conflict check of a save
         if self._tab_of(backend, path, besides=tab) is not None:
             QMessageBox.warning(self, tr("Save As"), tr(
                 "{path} is open in another tab. Close that tab first, or save under another "
                 "name.").format(path=path))
-            return False
+            return end(False)
+
         def look() -> tuple[bool, bool]:
             there = backend.exists(path)
             return there, bool(there and backend.is_dir(path))
 
-        try:
-            exists, folder = self._io(tab, look, "Checking")
+        def looked(answer) -> None:
+            exists, folder = answer
             if self._gone(tab):
-                return False
-        except OSError as exc:
+                end(False)
+                return
+            if folder:
+                QMessageBox.warning(self, tr("Save As"), tr(
+                    "{path} is a folder. Choose a file name.").format(path=path))
+                end(False)
+                return
+            if exists and QMessageBox.question(
+                    self, tr("Save As"),
+                    as_written(tr("{path} already exists. Replace it?").format(path=path)),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                end(False)
+                return
+            write()
+
+        def not_looked(exc: BaseException) -> None:
             # Unknown is not "free": writing now could replace a file the
             # user was never asked about.
-            QMessageBox.critical(self, tr("Save As"), tr(
-                "Cannot check whether {path} already exists; nothing was written.\n"
-                "{error}").format(path=path, error=exc))
-            return False
-        if folder:
-            QMessageBox.warning(self, tr("Save As"), tr(
-                "{path} is a folder. Choose a file name.").format(path=path))
-            return False
-        if exists and QMessageBox.question(
-                self, tr("Save As"),
-                as_written(tr("{path} already exists. Replace it?").format(path=path)),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-            return False
-        stamp = tab.editor.changes
-        try:
-            blocks = self._blocks_of(tab)
-        except OSError as exc:
-            self.statusBar().showMessage(tr("{name} was not saved: {error}").format(name=tab.name, error=exc), 6000)
-            return False
-        if self._gone(tab):
-            return False
-        try:
-            self._io(tab, lambda: tab.document.save_as(backend, path, blocks))
-            if self._gone(tab):
-                return True
-        except UnicodeEncodeError as exc:
-            QMessageBox.critical(self, tr("Save"), tr(
-                "The text holds characters {encoding} cannot store; nothing was written. Choose "
-                "another encoding (Format → Encoding).\n{error}").format(
-                encoding=tab.document.encoding_name, error=exc))
-            return False
-        except OSError as exc:
-            QMessageBox.critical(self, tr("Save"), tr("Cannot save {path}:\n{error}").format(
-                path=path, error=exc))
-            return False
-        tab.backend, tab.path = backend, path
-        # Before the language changes: highlighting anew counts as a change
-        # of the document (its revision), not of the text.
-        self._mark_saved(tab, stamp)
-        # The language follows the new name, unless the name says nothing.
-        language = language_for(posixpath.basename(path.replace("\\", "/")), "")
-        if language != TEXT_ONLY:
-            tab.editor.set_language(language)
-        self._update_title(tab)
-        self._update_status()
-        self.statusBar().showMessage(tr("Saved {name}").format(name=tab.name), 3000)
-        self.saved.emit(tab.backend, tab.path)
-        return True
+            if not self._gone(tab):
+                QMessageBox.critical(self, tr("Save As"), tr(
+                    "Cannot check whether {path} already exists; nothing was written.\n"
+                    "{error}").format(path=path, error=exc))
+            end(False)
+
+        def write() -> None:
+            release = self._mark_busy(tab)
+
+            def unread(exc: BaseException) -> None:
+                release()
+                if not self._gone(tab):
+                    self.statusBar().showMessage(tr("{name} was not saved: {error}").format(
+                        name=tab.name, error=exc), 6000)
+                end(False)
+                self._close_if_asked()
+
+            def read(blocks: list[str], stamp) -> None:
+                release()
+                if self._gone(tab):
+                    end(False)
+                    return
+                write_blocks(blocks, stamp)
+
+            self._blocks_then(tab, read, unread)
+
+        def write_blocks(blocks: list[str], stamp) -> None:
+            ticket = write_ticket(backend, path)
+
+            def written(result) -> None:
+                if self._gone(tab):
+                    if result == "saved" and ticket.abandoned.is_set():
+                        self._landed_late(backend, path)
+                    end(result == "saved")
+                    return
+                if result != "saved":
+                    end(False)
+                    return
+                tab.backend, tab.path = backend, path
+                # Before the language changes: highlighting anew counts as a
+                # change of the document (its revision), not of the text.
+                self._mark_saved(tab, stamp)
+                # The language follows the new name, unless the name says nothing.
+                language = language_for(posixpath.basename(path.replace("\\", "/")), "")
+                if language != TEXT_ONLY:
+                    tab.editor.set_language(language)
+                self._update_title(tab)
+                self._update_status()
+                self.statusBar().showMessage(tr("Saved {name}").format(name=tab.name), 3000)
+                self.saved.emit(tab.backend, tab.path)
+                end(True)
+
+            def not_written(exc: BaseException) -> None:
+                if isinstance(exc, UnicodeEncodeError):
+                    QMessageBox.critical(self, tr("Save"), tr(
+                        "The text holds characters {encoding} cannot store; nothing was written. "
+                        "Choose another encoding (Format → Encoding).\n{error}").format(
+                        encoding=tab.document.encoding_name, error=exc))
+                elif not self._gone(tab):
+                    QMessageBox.critical(self, tr("Save"), self._not_saved_text(path, exc))
+                end(False)
+
+            self._io(tab, lambda: tab.document.save_as(backend, path, blocks, ticket=ticket),
+                     "Writing", written, not_written, write=True, ticket=ticket)
+
+        # (a cancelled check writes nothing: "not saved")
+        self._io(tab, look, "Checking", looked, not_looked, cancelled=lambda: end(False))
+        return None
 
     def _ask_save_path(self, tab: EditorTab):
         """``(backend, path)`` to save *tab* as, or None (cancelled). A local
@@ -1372,72 +1777,191 @@ class EditorWindow(QMainWindow):
         return tab.backend, path
 
     @staticmethod
-    def _mark_saved(tab: EditorTab, stamp: int) -> None:
-        """The tab is unmodified - unless its text was edited since it was
-        read for the save (*stamp*: the editor's count of edits then): a
-        change that reached it while the file was being written is not in
-        the file. By the editor's own count, not by the document's
-        revision: highlighting anew counts as a revision too, and a save
-        during it stayed "modified" (nor by reading the text again: all of
-        20 MB read twice for a save)."""
-        if tab.editor.changes == stamp:
+    def _mark_saved(tab: EditorTab, stamp: tuple[int, int]) -> None:
+        """The tab is unmodified - unless its text or format changed since it
+        was read for the save (*stamp*: its revision() then): a change that
+        reached it while the file was being written is not in the file. By
+        the editor's own count, not by the document's revision: highlighting
+        anew counts as a revision too, and a save during it stayed
+        "modified" (nor by reading the text again: all of 20 MB read twice
+        for a save). Then the file holds *stamp*'s text, and the undo stack's
+        clean point an older one: the tab stays modified until it is saved
+        again (written - an undo past the edits read "unmodified", N7-M2)."""
+        if tab.revision() == stamp:
+            tab.written = None
             tab.editor.document().setModified(False)
+        else:
+            tab.written = stamp
+        tab.modified_changed.emit(tab.is_modified())
 
-    def _io(self, tab: EditorTab, fn, verb: str = "Writing"):
-        """*fn()* - a read or write of *tab*'s file - off the GUI thread
-        (ui.off_gui): the window keeps painting while a server answers,
-        keys and clicks wait until the file is written. Save still
-        answers True / False, which closing a tab depends on."""
-        from axross_markdown._ax.ui.off_gui import run_off_gui
-
-        def status(text: str) -> None:
-            if sip.isdeleted(self):
-                return
-            if text:
-                self.statusBar().showMessage(text)
-            else:
-                self.statusBar().clearMessage()
+    def _io(self, tab: EditorTab, fn, verb: str, then, failed, *, write: bool = False,
+            cancelled=None, ticket=None) -> None:
+        """*fn()* - a read or write of *tab*'s file - in the background
+        (ui.background_task: a note with Cancel when it takes long, a
+        timeout): the window takes input all the while (a wait held every
+        key and click while a stuck server took half an hour, N5-H1). The
+        tab is never disabled (N6-H1); a second save or a close of it waits
+        for this one (_busy); *then(result)* / *failed(exc)*
+        run then, *cancelled()* on a Cancel. A *write* cannot be cancelled:
+        its Cancel hides the note, and how it ended is said either way."""
+        from axross_markdown._ax.ui import background_task
 
         texts = {"Reading": tr("Reading {name}…"), "Checking": tr("Checking {name}…")}
         text = texts.get(verb, tr("Writing {name}…")).format(name=tab.name)
-        return run_off_gui(fn, text=text, status=status)
+        key = id(tab)
+        self._busy[key] = self._busy.get(key, 0) + 1
+        if ticket is not None:
+            # (Close Anyway gives it up: a write that has not begun then never
+            # does, one under way is waited for by the next save of the file)
+            self._tickets.setdefault(key, []).append(ticket)
+        # Nothing is disabled: a disabled tab threw the keyboard focus away
+        # and every key after a Ctrl+S was lost (release review 0.15.186,
+        # N6-H1). A save keeps the tab editable - the blocks were read before
+        # it, and an edit meanwhile leaves the tab modified (_mark_saved's
+        # stamp). A read (Reload) makes it read-only until the new text is
+        # there, and says so: an edit then would be overwritten.
+        reading = verb == "Reading" and not tab.read_only
+        if reading:
+            tab.editor.setReadOnly(True)
+        if not sip.isdeleted(self):
+            self.statusBar().showMessage(
+                text + (" " + tr("(read-only until it is read)") if reading else ""))
+
+        def over() -> None:
+            left = self._busy.get(key, 1) - 1
+            if left <= 0:
+                self._busy.pop(key, None)
+            else:
+                self._busy[key] = left
+            if ticket is not None and ticket in self._tickets.get(key, ()):
+                self._tickets[key].remove(ticket)
+                if not self._tickets[key]:
+                    self._tickets.pop(key, None)
+            if reading and not sip.isdeleted(tab) and not sip.isdeleted(tab.editor):
+                tab.editor.setReadOnly(tab.read_only)
+            if not sip.isdeleted(self):
+                self.statusBar().clearMessage()
+
+        def ok(result) -> None:
+            over()
+            then(result)
+            self._save_queued(tab)
+            self._close_if_asked()
+
+        def bad(exc: BaseException) -> None:
+            over()
+            self._queued_saves.discard(key)  # (it failed: not tried again unasked)
+            failed(exc)
+            self._close_if_asked()
+
+        def stopped() -> None:
+            over()
+            self._queued_saves.discard(key)
+            if cancelled is not None:
+                cancelled()
+            self._close_after_saves = False
+
+        # (owned by the window: a tab is not closed while its file is busy)
+        task = background_task.start(
+            self, fn, ok, failed=bad, on_cancel=stopped, write=write,
+            timeout=SAVE_TIMEOUT_S if write else IO_TIMEOUT_S, text=text, title=tr("Editor"))
+        if task is None:
+            over()
+
+    def _save_queued(self, tab: EditorTab) -> None:
+        """The save asked for while *tab* was saving: run now that it has
+        ended - if the tab still has changes and nothing else runs for it."""
+        key = id(tab)
+        if key not in self._queued_saves or self._busy.get(key):
+            return
+        self._queued_saves.discard(key)
+        if self._gone(tab) or not tab.is_modified() or self._close_after_saves:
+            return
+        QTimer.singleShot(0, lambda: None if self._gone(tab) else self.save_tab(tab))
+
+    def _mark_busy(self, tab: EditorTab):
+        """*tab* counts as busy (_is_busy: no second save, no close of it)
+        until the function returned is called (once)."""
+        key = id(tab)
+        self._busy[key] = self._busy.get(key, 0) + 1
+        released = []
+
+        def release() -> None:
+            if released:
+                return
+            released.append(True)
+            left = self._busy.get(key, 1) - 1
+            if left <= 0:
+                self._busy.pop(key, None)
+            else:
+                self._busy[key] = left
+
+        return release
+
+    def _is_busy(self, tab: EditorTab) -> bool:
+        """*tab*'s file is being read or written (said in the status bar)."""
+        if not self._busy.get(id(tab)):
+            return False
+        self.statusBar().showMessage(
+            tr("{name} is being saved or read; wait for it to end.").format(name=tab.name), 4000)
+        return True
+
+    def _close_if_asked(self) -> None:
+        if self._close_after_saves and not sip.isdeleted(self) and not self._busy:
+            self._close_after_saves = False
+            QTimer.singleShot(0, self.close)
 
     def _gone(self, tab: EditorTab) -> bool:
-        """After a wait (_io): the window or *tab* was deleted meanwhile.
-        run_off_gui holds a close of the window until the wait is over;
-        this is the guard for whatever else may delete them."""
+        """After a background read or write (_io): the window or *tab* was
+        deleted meanwhile."""
         return sip.isdeleted(self) or sip.isdeleted(tab) or sip.isdeleted(tab.editor)
 
-    def save_current(self) -> bool:
+    def save_current(self) -> bool | None:
         tab = self.current_tab()
         return self.save_tab(tab) if tab is not None else False
 
-    def save_all(self) -> bool:
-        return all([self.save_tab(t) for t in self._tabs() if t.is_modified() and not t.read_only])
+    def save_all(self) -> bool | None:
+        """Every modified tab saved (in the background): True / False when
+        all are known at once, else None."""
+        results = [self.save_tab(t) for t in self._tabs() if t.is_modified() and not t.read_only]
+        if any(result is None for result in results):
+            return None
+        return all(results)
 
     def reload_current(self) -> None:
         tab = self.current_tab()
         if tab is None or tab.untitled:
             return  # an untitled tab has no file to read again
+        if self._is_busy(tab):
+            return
         if tab.is_modified() and QMessageBox.question(
                 self, tr("Reload"),
                 as_written(tr("Discard your changes to {name}?").format(name=tab.name)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
-        try:
-            text = self._io(tab, tab.document.load, "Reading")
-        except OSError as exc:
+
+        def loaded(text) -> None:
+            if self._gone(tab):
+                return
+            tab.loading = True  # (a slice a turn, as it was opened)
+            tab.editor.load_text(text, tab._text_loaded)  # noqa: SLF001 - the tab's own load
+            self._update_status()
+
+        def not_loaded(exc: BaseException) -> None:
             if not self._gone(tab):
                 QMessageBox.warning(self, tr("Reload"), str(exc))
-            return
-        if self._gone(tab):
-            return
-        tab.loading = True  # (a slice a turn, as it was opened)
-        tab.editor.load_text(text, tab._text_loaded)  # noqa: SLF001 - the tab's own end of a load
-        self._update_status()
 
-    def _confirm_close(self, tab: EditorTab) -> bool:
+        # (a cancelled reload keeps the text as it is)
+        self._io(tab, tab.document.load, "Reading", loaded, not_loaded)
+
+    def _confirm_close(self, tab: EditorTab, then=None) -> bool | None:
+        """Whether *tab* may close: True (nothing unsaved, or Discard),
+        False (Cancel, or a save that failed at once) - or None: its save
+        runs in the background, *then(saved)* when it has ended."""
+        if self._busy.get(id(tab)):
+            self._is_busy(tab)
+            return False
         if not tab.is_modified():
             return True
         answer = QMessageBox.question(
@@ -1448,19 +1972,36 @@ class EditorWindow(QMainWindow):
             QMessageBox.StandardButton.Cancel,
         )
         if answer == QMessageBox.StandardButton.Save:
-            return self.save_tab(tab)
+            return self.save_tab(tab, done=then)
         return answer == QMessageBox.StandardButton.Discard
 
     def close_tab(self, index: int) -> bool:
         """Close the tab at *index* (asking for unsaved changes); the last
         tab takes the window with it - an empty editor window has nothing
         to show - unless a file is still being read for a tab. Close Tab in
-        an empty window closes the window."""
+        an empty window closes the window. A Save asked for first runs in
+        the background; the tab closes once it is saved."""
         tab = self.tabs.widget(index)
         if tab is None and self.tabs.count() == 0:
             return self.close()
-        if not isinstance(tab, EditorTab) or not self._confirm_close(tab):
+        if not isinstance(tab, EditorTab):
             return False
+
+        def saved(ok: bool) -> None:
+            if ok and not self._gone(tab):
+                at = self.tabs.indexOf(tab)
+                if at >= 0:
+                    self._remove_tab(tab, at)
+
+        answer = self._confirm_close(tab, then=saved)
+        if answer is None:
+            return False  # (its save runs: the tab closes once it is saved)
+        if not answer:
+            return False
+        self._remove_tab(tab, index)
+        return True
+
+    def _remove_tab(self, tab: EditorTab, index: int) -> None:
         self.tabs.removeTab(index)
         tab.deleteLater()
         self._update_status()
@@ -1468,13 +2009,66 @@ class EditorWindow(QMainWindow):
             # Nothing left to ask about: closes at once. A file still being
             # read keeps the window - closing it would drop that read.
             self.close()
-        return True
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt
-        for tab in self._tabs():
-            if not self._confirm_close(tab):
+        alive = {id(t) for t in self._tabs()}
+        self._busy = {key: n for key, n in self._busy.items() if key in alive}
+        if self._busy and self._close_after_saves:
+            # Asked again while its save still runs (a server that never
+            # answers): Close Anyway or Keep Waiting (N6-L3). Close Anyway
+            # gives up those tabs only: every other one with changes is asked
+            # about as a close asks - they were discarded without a word
+            # (release review 0.15.186, N7-M1).
+            from axross_markdown._ax.ui.background_task import close_while_saving
+
+            hung = [t for t in self._tabs() if self._busy.get(id(t))]
+            names = ", ".join(t.name for t in hung)
+            others = [t.name for t in self._tabs() if t not in hung and t.is_modified()]
+            more = tr("The changes of {names} are asked about next.").format(
+                names=", ".join(others)) if others else ""
+            if not close_while_saving(self, names, more):
                 event.ignore()
                 return
+            self._close_after_saves = False
+            for tab in hung:
+                self._give_up(tab)
+            if not self._tabs():
+                self._discard_and_close(event)
+                return
+        if self._busy:
+            # (a save or read under way: the window closes once it has ended)
+            self._close_after_saves = True
+            self.statusBar().showMessage(tr("Closes once the saves under way have ended…"))
+            event.ignore()
+            return
+        for tab in self._tabs():
+            answer = self._confirm_close(tab)
+            if answer is None:
+                # its save runs in the background: the window closes after it
+                self._close_after_saves = True
+                event.ignore()
+                return
+            if not answer:
+                event.ignore()
+                return
+        self._discard_and_close(event)
+
+    def _give_up(self, tab: EditorTab) -> None:
+        """Close Anyway: *tab* goes with its changes, and its read or write
+        under way is given up - a write that has not begun never does (its
+        ticket), one under way is waited for by the next save of the file;
+        its late end is said (_landed_late)."""
+        key = id(tab)
+        for ticket in self._tickets.pop(key, []):
+            ticket.abandon()
+        self._busy.pop(key, None)
+        index = self.tabs.indexOf(tab)
+        if index >= 0:
+            self.tabs.removeTab(index)
+        tab.deleteLater()
+        self._update_status()
+
+    def _discard_and_close(self, event) -> None:
         while self.tabs.count():
             widget = self.tabs.widget(0)
             self.tabs.removeTab(0)
@@ -1550,3 +2144,127 @@ class EditorWindow(QMainWindow):
         tab.mark_modified()
         self._update_status()
 
+
+#: The quit of a program of its own (quit_windows) under way: "asking" while
+#: its windows are asked, "wait" the timer waiting for an editor's save
+#: (when_closed_after_saves), "editor" that editor. A second Quit meanwhile -
+#: the menu again, Ctrl+Q in a viewer, the platform's Quit - is that one: two
+#: waits ran quit_windows twice, and the second closed the viewers while the
+#: first still asked about the next tab (review of quit-menu, F2).
+_QUIT: dict = {"asking": False, "wait": None, "editor": None}
+
+def _quit_under_way() -> bool:
+    if _QUIT["asking"]:
+        return True
+    wait = _QUIT["wait"]
+    return wait is not None and not sip.isdeleted(wait) and wait.isActive()
+
+
+def quit_windows() -> bool | None:
+    """Quit for a program of its own made of axross's tools (axross-markdown:
+    File > Quit in its editor, Ctrl+Q in its viewers, and the platform's
+    Quit - routed here by ui.standalone_app). Every editor window closes
+    first, each asking about its unsaved tabs exactly as its own close does
+    (closeEvent). A Cancel stops the quit there: that editor window and every
+    window not closed yet stay open (an editor window closed before it - its
+    tabs saved or discarded - stays closed; axross-markdown has one editor
+    window). Then every other window closes and the program ends.
+
+    True: every window closed and the program ends (QApplication.exit(0));
+    False: a window was kept. None: a Save asked for runs in the background -
+    the window closes once it is written and the quit goes on by itself; a
+    save that fails or is cancelled keeps the window and ends the quit
+    there. None as well for a Quit while one is under way: while it asks it
+    is that one; while it waits for a save that still runs the editor's
+    close offers Close Anyway / Keep Waiting, else the wait is said again
+    in the editor's status bar."""
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return True
+    if _quit_under_way():
+        editor = _QUIT["editor"]
+        if editor is None or sip.isdeleted(editor) or _QUIT["wait"] is None:
+            return None
+        if not _QUIT["asking"] and editor._busy:  # noqa: SLF001 - its save still runs
+            # A save that hangs (a server that never answers): its close offers
+            # Close Anyway / Keep Waiting (release review 0.15.186, N6-L3) - the
+            # quit's one wait goes on either way and sees it close.
+            editor.close()
+        else:
+            _say_quit_waits(editor)
+        return None
+    _QUIT["asking"] = True
+    try:
+        editors = [w for w in app.topLevelWidgets()
+                   if isinstance(w, EditorWindow) and not sip.isdeleted(w) and w.parentWidget() is None]
+        for editor in editors:
+            if editor.close():
+                continue
+            if editor._close_after_saves:  # noqa: SLF001 - its close waits for its saves
+                _quit_once_closed(editor)
+                return None
+            return False
+        app.closeAllWindows()
+        if any(w.isVisible() for w in app.topLevelWidgets() if not sip.isdeleted(w)):
+            return False  # (a window that asks for something of its own kept itself)
+    finally:
+        _QUIT["asking"] = False
+    # exit(), not quit(): no QEvent.Quit (routed here again) and no round trip
+    # through the platform (macOS: [NSApp terminate:]) that could refuse it.
+    app.exit(0)
+    return True
+
+
+
+def when_closed_after_saves(editor: EditorWindow, then, gave_up=None) -> QTimer:
+    """*then()* once *editor* - whose close waits for the saves it asked for
+    (closeEvent, _close_after_saves) - has closed; *gave_up()* (when given)
+    once it stays open: a save failed, or a Cancel at the next tab's
+    question. A Quit goes on with it: axross's main window
+    (_quit_after_editor) and quit_windows(). It gives up only after two
+    looks 0.1 s apart with no save under way, none waited for and no
+    question open (QApplication.activeModalWidget): between one tab's save
+    and the next tab's question the window is briefly in none of these
+    states, and while that question is open it is in none of them for as
+    long as the user takes - a single look without the question check ended
+    the quit there, and the window closed after a second Save without it."""
+    from PyQt6.QtWidgets import QApplication
+
+    timer = QTimer(QApplication.instance())
+    timer.setInterval(100)
+    idle = [0]
+
+    def stop() -> None:
+        timer.stop()
+        timer.deleteLater()
+
+    def check() -> None:
+        if sip.isdeleted(editor) or not editor.isVisible():
+            stop()
+            then()
+            return
+        waiting = editor._close_after_saves or editor._busy  # noqa: SLF001 - the window's own state
+        idle[0] = 0 if waiting or QApplication.activeModalWidget() is not None else idle[0] + 1
+        if idle[0] >= 2:
+            stop()  # (it stays: its save failed or was cancelled)
+            if gave_up is not None:
+                gave_up()
+
+    timer.timeout.connect(check)
+    timer.start()
+    return timer
+
+
+def _quit_once_closed(editor: EditorWindow) -> None:
+    """quit_windows() again once *editor* has closed after its saves - the
+    one wait of the quit (_QUIT)."""
+    _QUIT["wait"] = when_closed_after_saves(editor, quit_windows)
+    _QUIT["editor"] = editor
+    _say_quit_waits(editor)
+
+
+def _say_quit_waits(editor: EditorWindow) -> None:
+    editor.statusBar().showMessage(
+        tr("{name} quits once the editor has saved…").format(name=program_name()), 10000)

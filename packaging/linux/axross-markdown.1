@@ -2,7 +2,7 @@
 .SH NAME
 axross\-markdown \- Markdown viewer
 .SH SYNOPSIS
-axross\-markdown [\-h] [\-t] [\-\-html FILE] [\-\-version] [\-\-check\-update] [\-\-update] [\-\-update\-mode {off,notify,auto}] [FILE ...]
+axross\-markdown [\-h] [\-t] [\-\-html FILE] [\-\-version] [\-\-check\-update] [\-\-update] [\-\-update\-mode {off,notify,auto}] [\-F] [\-\-debug] [\-v] [FILE ...]
 .SH DESCRIPTION
 Show Markdown files rendered in a window: an outline, footnotes, highlighted code, images beside the file \- shown, never run.
 .SH OPTIONS
@@ -30,6 +30,15 @@ install a newer release \- the one\-file programs (pip: says the command) \- and
 .TP
 \fB\-\-update\-mode\fR \fI{off,notify,auto}\fR
 the window's checks for updates: off, notify (the default) or auto (install), kept
+.TP
+\fB\-F\fR, \fB\-\-foreground\fR
+keep the terminal: started from one, the window otherwise goes to the background and the prompt returns at once
+.TP
+\fB\-\-debug\fR
+debug messages, in the log file and on the terminal (stays in the foreground)
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+the log on the terminal as well as in its file (stays in the foreground)
 .SH NOTES
 \-\-term FILE ... shows them in the terminal instead (the options of axross\-mdcat: axross\-markdown \-\-term \-\-help); \-\-html FILE writes the page for a web browser to standard output (\- for standard input). Neither starts Qt.
 .SH FILES

@@ -33,8 +33,11 @@ import re
 import time
 
 from PyQt6.QtCore import QObject, QSizeF, Qt, QTimer, pyqtSignal
+from PyQt6 import sip
 from PyQt6.QtGui import (
     QFontMetricsF,
+    QInputMethodEvent,
+    QKeyEvent,
     QKeySequence,
     QTextCharFormat,
     QTextCursor,
@@ -68,6 +71,8 @@ BIG_SELECTION = 200_000
 #: a reading begins again because the text was edited meanwhile.
 READ_CHARS = 400_000
 READ_TRIES = 4
+#: At most this many keys typed during a job or a read are kept for it.
+HELD_KEYS = 2000
 #: A document of more characters than this is read a slice a turn where its
 #: caller can wait (a save, a search, the preview): all of 20 MB read in one
 #: call took 0.085 s, split into its lines 0.13 s.
@@ -200,10 +205,15 @@ class _Read(QObject):
     """One reading of a document's text, a slice an event-loop turn
     (BigTextEditor.read_text)."""
 
-    def __init__(self, editor: "BigTextEditor", done, between: str, whole: bool) -> None:
+    def __init__(self, editor: "BigTextEditor", done, between: str, whole: bool,
+                 hold: bool = False) -> None:
         super().__init__(editor)
         self._editor, self._done, self._between, self._whole = editor, done, between, whole
         self._tries = READ_TRIES
+        #: The keys typed meanwhile are kept and typed after it (hold_keys).
+        self._hold = hold
+        if hold:
+            editor.hold_keys()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._step)
@@ -218,8 +228,13 @@ class _Read(QObject):
     def _finish(self, text: str | None) -> None:
         done, self._done = self._done, None
         self.deleteLater()
-        if done is not None:
-            done(text)
+        try:
+            if done is not None:
+                done(text)  # (before the keys held: they are edits after what was read)
+        finally:
+            if self._hold:
+                self._hold = False
+                self._editor.release_keys()
 
     def _step(self) -> None:
         editor = self._editor
@@ -292,6 +307,12 @@ class BigTextEditor(CodeEditor):
         self._folding = False
         #: How often the text was edited (its colours painted anew is no edit).
         self.changes = 0
+        #: Keys typed while a job runs or the text is read for a save or a
+        #: search (hold_keys): typed once it is over, in their order - they
+        #: were dropped (release review 0.15.186, N7-M3). An input method's
+        #: commits among them (U8-L1).
+        self._held_keys: list[QKeyEvent | QInputMethodEvent] = []
+        self._holds = 0
         self._grown: list[QTextCursor] = []
         self._grown_timer = QTimer(self)
         self._grown_timer.setSingleShot(True)
@@ -349,14 +370,42 @@ class BigTextEditor(CodeEditor):
         highlighter.edited_in_bulk()
         self._undo_seen = self.document().availableUndoSteps()
         self.busy_changed.emit(False)
-        if done is not None:
-            done()
+        try:
+            if done is not None:
+                done()
+        finally:
+            self._type_held()
 
     def finish_now(self) -> None:
         """The job under way done to its end at once (a caller that needs the
         whole text now: a test, a text set while another goes in)."""
         while self._job is not None:
             self._turn(to_the_end=True)
+
+    # -- keys typed meanwhile ----------------------------------------------------------------
+
+    def hold_keys(self) -> None:
+        """Keep the keys typed from now on (until release_keys()): the text is
+        being read, and an edit now would begin the reading again."""
+        self._holds += 1
+
+    def release_keys(self) -> None:
+        self._holds = max(0, self._holds - 1)
+        self._type_held()
+
+    @property
+    def holding_keys(self) -> bool:
+        return self.busy or self._holds > 0
+
+    def _type_held(self) -> None:
+        """The keys kept meanwhile typed now, in order - those after one that
+        begins a job (a big paste) wait for it in turn."""
+        while self._held_keys and not self.holding_keys and not sip.isdeleted(self):
+            event = self._held_keys.pop(0)
+            if isinstance(event, QInputMethodEvent):
+                self.inputMethodEvent(event)
+            else:
+                self.keyPressEvent(event)
 
     # -- folded lines ------------------------------------------------------------------------
 
@@ -425,14 +474,16 @@ class BigTextEditor(CodeEditor):
         """The text is long enough that reading all of it at once holds the window."""
         return self.document().characterCount() > BIG_READ_CHARS
 
-    def read_text(self, done, between: str = "\u2029", whole: bool = True) -> None:
+    def read_text(self, done, between: str = "\u2029", whole: bool = True, *,
+                  hold: bool = False) -> None:
         """The document's text as its blocks hold it - *between* two blocks
         (U+2029 as Qt has it; "\n" for a text to show or search), a folded
         line whole (not *whole*: its mark, one character as in the document) -
         read a slice a turn of the event loop: *done(text)*, or *done(None)*
         when it was edited again and again meanwhile. A job under way is
-        waited for."""
-        _Read(self, done, between, whole)
+        waited for. *hold*: the keys typed meanwhile are kept and typed
+        after *done* (a save's text: they are edits after it)."""
+        _Read(self, done, between, whole, hold)
 
     def unfold_marks(self, new: str) -> str | None:
         """*new* - a text made from raw_text(), its marks kept in their order -
@@ -521,8 +572,10 @@ class BigTextEditor(CodeEditor):
             text = self._unfolded(text, cursor.selectionStart(), cursor.selectionEnd())
         here = self.textCursor().block() == block
         cursor.beginEditBlock()
-        cursor.insertText(FOLD, self._fold_format(text))
-        cursor.endEditBlock()
+        try:  # (closed however it ends: an edit block left open finished no change again)
+            cursor.insertText(FOLD, self._fold_format(text))
+        finally:
+            cursor.endEditBlock()
         if here:
             self.setTextCursor(cursor)
         self.folds_changed.emit()
@@ -603,8 +656,10 @@ class BigTextEditor(CodeEditor):
             cursor.setPosition(cut)
             cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
             cursor.beginEditBlock()
-            cursor.removeSelectedText()
-            cursor.endEditBlock()
+            try:  # (closed however it ends: an edit block left open finished no change again)
+                cursor.removeSelectedText()
+            finally:
+                cursor.endEditBlock()
             pace.end(end - cut)
             end = cut
             yield None
@@ -615,11 +670,13 @@ class BigTextEditor(CodeEditor):
         for kind, start, end in pieces(text, self.fold_limit, pace):
             pace.begin()
             cursor.beginEditBlock()
-            if kind == "fold":
-                cursor.insertText(FOLD, self._fold_format(text[start:end]))
-            else:
-                cursor.insertText(text[start:end], _PLAIN)
-            cursor.endEditBlock()
+            try:  # (closed however it ends: an edit block left open finished no change again)
+                if kind == "fold":
+                    cursor.insertText(FOLD, self._fold_format(text[start:end]))
+                else:
+                    cursor.insertText(text[start:end], _PLAIN)
+            finally:
+                cursor.endEditBlock()
             if kind == "text":
                 pace.end(end - start)
             yield None
@@ -668,13 +725,15 @@ class BigTextEditor(CodeEditor):
         while index >= 0:
             began = time.thread_time()
             cursor.beginEditBlock()
-            while index >= 0 and time.thread_time() - began < TURN_SECONDS / 2:
-                start, end, text = edits[index]
-                cursor.setPosition(start)
-                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-                cursor.insertText(text, _PLAIN)
-                index -= 1
-            cursor.endEditBlock()
+            try:  # (closed however it ends: an edit block left open finished no change again)
+                while index >= 0 and time.thread_time() - began < TURN_SECONDS / 2:
+                    start, end, text = edits[index]
+                    cursor.setPosition(start)
+                    cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+                    cursor.insertText(text, _PLAIN)
+                    index -= 1
+            finally:
+                cursor.endEditBlock()
             yield None
         self._group(before)
 
@@ -803,9 +862,30 @@ class BigTextEditor(CodeEditor):
 
     # -- keys and the menu ---------------------------------------------------------------------
 
+    def inputMethodEvent(self, event) -> None:  # noqa: N802 - Qt
+        if self.holding_keys and (event.commitString() or event.replacementLength()):
+            # (an input method's commit - a dead key's, where it comes as one - kept
+            # with the keys and typed in its place among them: it went in at once,
+            # before the keys typed ahead of it, final release review 1, U8-L1)
+            if len(self._held_keys) < HELD_KEYS:
+                held = QInputMethodEvent("", [])
+                held.setCommitString(event.commitString(), event.replacementStart(),
+                                     event.replacementLength())
+                self._held_keys.append(held)
+            event.accept()
+            return
+        super().inputMethodEvent(event)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt
-        if self.busy:
-            event.accept()  # (a text going in: no key changes it meanwhile)
+        if self.holding_keys:
+            # (a text going in, or read: kept, and typed once it is over -
+            # never dropped, release review 0.15.186, N7-M3)
+            if len(self._held_keys) < HELD_KEYS:
+                self._held_keys.append(QKeyEvent(
+                    event.type(), event.key(), event.modifiers(), event.nativeScanCode(),
+                    event.nativeVirtualKey(), event.nativeModifiers(), event.text(),
+                    event.isAutoRepeat(), event.count()))
+            event.accept()
             return
         if self.isReadOnly():
             super().keyPressEvent(event)
