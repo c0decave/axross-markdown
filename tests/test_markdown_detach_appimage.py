@@ -13,7 +13,11 @@ children) could no longer be started. The child is the AppImage file now
 
 The end-to-end test runs a stand-in for the runtime: an image folder per
 start, APPIMAGE and APPDIR set, AppRun run from it, the folder gone once
-AppRun has ended (a mount would need FUSE, which a test host may not have).
+AppRun has ended (a mount would need FUSE, which a test host may not have;
+the program in it is told its image is a mount).
+
+Only a mounted image: an extracted one (APPIMAGE_EXTRACT_AND_RUN) is a
+folder that stays - the binary in it is started as before.
 """
 
 from __future__ import annotations
@@ -36,7 +40,8 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="the detached start i
 BUDGET_SECONDS = 60.0
 
 
-def _image(tmp_path: Path, monkeypatch, *, inside: bool = True, mode: int = 0o755) -> tuple[str, str]:
+def _image(tmp_path: Path, monkeypatch, *, inside: bool = True, mode: int = 0o755,
+           mounted: bool = True) -> tuple[str, str]:
     appdir = tmp_path / "mount"
     (appdir / "usr" / "bin").mkdir(parents=True)
     binary = appdir / "usr" / "bin" / "tool"
@@ -51,6 +56,8 @@ def _image(tmp_path: Path, monkeypatch, *, inside: bool = True, mode: int = 0o75
     monkeypatch.setattr(sys, "argv", ["tool", "a.md", "--flag"])
     monkeypatch.setenv("APPIMAGE", str(image))
     monkeypatch.setenv("APPDIR", str(appdir))
+    # (the runtime's image is a mount; a test's is a folder said to be one)
+    monkeypatch.setattr(SG, "_is_mount", lambda path: mounted and path == os.path.realpath(appdir))
     return str(image), sys.executable
 
 
@@ -65,6 +72,19 @@ def test_edge_a_stale_appimage_pair_is_not_this_program(tmp_path, monkeypatch):
     _image_path, binary = _image(tmp_path, monkeypatch, inside=False)
     assert SG.appimage_file() is None
     assert SG.child_command() == [binary, "a.md", "--flag"]
+
+
+def test_edge_an_extracted_image_starts_its_binary_as_before(tmp_path, monkeypatch):
+    # (APPIMAGE_EXTRACT_AND_RUN: the image is a folder that stays when its first process ends - seen with
+    # the built AppImage on a pseudo-terminal; the binary in it is started again, as it always was)
+    _image_path, binary = _image(tmp_path, monkeypatch, mounted=False)
+    assert SG.appimage_file() is None
+    assert SG.child_command() == [binary, "a.md", "--flag"]
+
+
+def test_happy_a_mount_point_is_asked_of_the_system(tmp_path):
+    assert SG._is_mount("/") is True
+    assert SG._is_mount(str(tmp_path)) is False
 
 
 @pytest.mark.parametrize("change", ["gone", "not-executable", "relative", "no-appdir", "a-folder"])
@@ -122,6 +142,7 @@ sys.frozen = True
 sys.executable = os.path.abspath(__file__)
 sys.argv = [sys.executable, *sys.argv[1:]]
 from axross_markdown._ax.core import startup_guard as SG
+SG._is_mount = lambda path: path == os.path.realpath(os.environ["APPDIR"])  # (the stand-in's image: a mount)
 if SG.consume_detached_marker():
     SG.tell_shown(SG.take_notify_fd())
     end = time.monotonic() + 30
