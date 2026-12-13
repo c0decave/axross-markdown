@@ -192,11 +192,14 @@ def child_command() -> list[str]:
 
     A frozen binary inside an AppImage is started as the AppImage file
     (:func:`appimage_file`), never as the binary in its image: the image is
-    this start's - the AppImage runtime unmounts it (or deletes the
-    extracted copy, ``APPIMAGE_EXTRACT_AND_RUN``) once this process has
-    ended, and a detached child started from inside it lost its own
-    executable the moment the prompt came back (its workers - the pictures,
-    the SVG and highlighting children - are that executable again)."""
+    this start's. The AppImage runtime keeps it mounted only while a process
+    holds its keepalive pipe - the detached child, started with close_fds,
+    does not - so the image went the moment the prompt came back and the
+    child lost its own executable (its workers - the pictures', the SVG's
+    and the highlighting's children - are that executable again). The
+    AppImage file started again mounts an image of its own. (With
+    ``APPIMAGE_EXTRACT_AND_RUN`` the extracted copy is shared by every
+    start of that file; the runtime 20251108 leaves it in place.)"""
     if getattr(sys, "frozen", False):
         return [appimage_file() or sys.executable, *sys.argv[1:]]
     return [sys.executable, *sys.orig_argv[1:]]

@@ -2,17 +2,18 @@
 
 The detached start (core.startup_guard.detach_from_terminal) started the
 binary *inside* the AppImage's image again. That image is the first
-process's: the AppImage runtime unmounts it - or, with
-APPIMAGE_EXTRACT_AND_RUN, deletes the extracted copy - once that process
-has ended, which is the moment the prompt comes back. The window lived on
-without its own executable: every worker it starts as itself (the
-pictures', the SVG's and the highlighting's children) could no longer be
-started. The child is the AppImage file now (core.startup_guard.
-child_command / appimage_file), with an image of its own.
+process's: the AppImage runtime keeps it mounted only while a process holds
+its keepalive pipe (type2-runtime, runtime.c: write_pipe_thread ends the
+FUSE process once the pipe has no reader), and the detached child - started
+with close_fds - does not hold it. The image went the moment the prompt
+came back, and the window lived on without its own executable: every worker
+it starts as itself (the pictures', the SVG's and the highlighting's
+children) could no longer be started. The child is the AppImage file now
+(core.startup_guard.child_command / appimage_file), with an image of its own.
 
-The end-to-end test runs a stand-in for the runtime that does what the
-real one does in both modes: an image folder per start, APPIMAGE and
-APPDIR set, AppRun run from it, the folder gone once AppRun has ended.
+The end-to-end test runs a stand-in for the runtime: an image folder per
+start, APPIMAGE and APPDIR set, AppRun run from it, the folder gone once
+AppRun has ended (a mount would need FUSE, which a test host may not have).
 """
 
 from __future__ import annotations

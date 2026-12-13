@@ -3,6 +3,8 @@
 * The log on the terminal: ``--verbose`` and ``--debug`` printed every line
   twice (logging.basicConfig's handler beside core.log_config's), and the
   plain one wrote a file's name with its control characters as they were.
+* An exception that escaped was shown by a message box that guessed its
+  text's format: one that read as rich text was rendered.
 """
 
 from __future__ import annotations
@@ -66,3 +68,38 @@ def test_happy_without_verbose_an_error_still_reaches_standard_error(tmp_path, c
         standalone_app._STDERR_LOG.clear()
         log_config.teardown()
         root.setLevel(level)
+
+
+def test_edge_no_standard_error_no_handler(monkeypatch):
+    pytest.importorskip("PyQt6.QtWidgets")
+    from axross_markdown._ax.ui import standalone_app
+
+    root = logging.getLogger()
+    before = list(root.handlers)
+    monkeypatch.setattr(sys, "stderr", None)  # (a windowed program on Windows)
+    assert standalone_app.log_on_stderr() is None
+    assert root.handlers == before
+
+
+def test_bug_an_escaped_exception_is_shown_as_written(monkeypatch):
+    QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtCore import Qt
+
+    from axross_markdown._ax.ui import standalone_app
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    shown = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "critical",
+                        staticmethod(lambda parent, title, text: shown.append(text)))
+    hook = sys.excepthook
+    try:
+        standalone_app.install_excepthook("Tool")
+        error = ValueError('<img src="/dev/zero"><a href="https://example.org">Click</a> ' + "x" * 5000)
+        sys.excepthook(ValueError, error, None)
+    finally:
+        sys.excepthook = hook
+    assert app is not None and len(shown) == 1
+    text = shown[0]
+    assert "<img" not in text and "<a " not in text and "&lt;img" in text
+    assert len(text) < 3000
+    assert Qt.mightBeRichText(text)  # (a rich-text block that holds the escaped text: nothing guessed)

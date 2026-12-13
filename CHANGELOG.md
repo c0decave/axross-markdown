@@ -25,12 +25,13 @@ crashes the viewer; the packages of Debian 13 and Fedora 44 / 45.
   login without X forwarding) and Windows. `--term`, `--html`, `--help`,
   `--version` and the update options never go to the background.
   **The AppImage** starts the AppImage file again for it, not the program
-  inside its image: that image is the first start's and goes with it (the
-  AppImage runtime unmounts it, or deletes the extracted copy with
-  `APPIMAGE_EXTRACT_AND_RUN`) the moment the prompt comes back - the window
+  inside its image: that image is the first start's, and the AppImage
+  runtime unmounts it the moment the prompt comes back (the window in the
+  background does not hold the runtime's keepalive pipe) - the window
   would have lived on without its own program, and no SVG picture and no
-  highlighting in the editor (both are drawn by the program started once
-  more) would have worked.
+  coloured code (both are made by the program started once more) would
+  have worked. Read from the runtime's source and tried with a stand-in
+  for it; not yet tried on a mounted AppImage.
 
 - **Quit (Ctrl+Q) and Close Window (Ctrl+Shift+W).** The editor's File menu
   has *Close Window* and *Quit*; Ctrl+Q quits from a viewer as well. Quit
@@ -50,6 +51,8 @@ crashes the viewer; the packages of Debian 13 and Fedora 44 / 45.
   no log message is longer than 64 KiB. Kept in the terminal, the log on
   standard error holds no control character of a file's name (they are
   written as `\x1b`), and `--verbose` and `--debug` print a line once.
+  The window that reports an unexpected error shows its text as written
+  (a text that read as rich text was rendered).
 
 ### Pictures
 

@@ -61,8 +61,16 @@ def install_excepthook(title: str) -> None:
             if app is not None and not app.closingDown() and app.thread() == QThread.currentThread():
                 from axross_markdown._ax.core.i18n import tr
 
-                QMessageBox.critical(None, tr("{title} – Unexpected Error").format(title=title),
-                                     f"{exc_type.__name__}: {exc}")
+                said = f"{exc_type.__name__}: {exc}"[:2000]
+                try:  # (shown as written: an error's text that reads as rich text was rendered as such)
+                    from axross_markdown._ax.ui.plain_text import as_written
+                except ImportError:  # (a tool exported without it)
+                    import html
+
+                    said = f"<qt style='white-space:pre-wrap'>{html.escape(said, quote=False)}</qt>"
+                else:
+                    said = as_written(said)
+                QMessageBox.critical(None, tr("{title} – Unexpected Error").format(title=title), said)
                 return
         except Exception:  # noqa: BLE001 - the hook itself must never fail
             pass
@@ -341,12 +349,14 @@ def log_on_stderr():
     core.log_config's own handler - every line was printed twice), and with
     its formatter: no control character of a file's name or an error's text
     reaches the terminal (it was logging.basicConfig's plain one). The
-    handler, or None when the terminal has the log already."""
+    handler, or None when the terminal has the log already or there is no
+    standard error (a windowed program on Windows: every record cost a
+    swallowed error of the handler)."""
     root = logging.getLogger()
     for old in _STDERR_LOG:
         root.removeHandler(old)
     _STDERR_LOG.clear()
-    if log_config.terminal_handler() is not None:
+    if log_config.terminal_handler() is not None or sys.stderr is None:  # (a windowed program has none)
         return None
     handler = logging.StreamHandler()
     handler.setFormatter(log_config.EscapingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
