@@ -44,6 +44,8 @@ def _own_configuration(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
+    # (a distribution's /etc/axross-markdown/no-update-check is no test's: the tests that want one make their own)
+    monkeypatch.setattr("axross_markdown._ax.core.markdown_update.DISTRIBUTION_MARKER", str(home / "no-update-check"))
     yield
     _reset_theme()
 
