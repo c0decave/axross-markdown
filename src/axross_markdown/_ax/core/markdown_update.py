@@ -9,7 +9,9 @@ Which file (:func:`detect_install`, :func:`asset_name` - the version in the
 name: an older release's file can never stand for a newer one):
 
 ====================  ==========================================================
-pip, pipx, a source   never replaced: the notice says ``pip install -U axross-markdown``
+pip, pipx, a source   never replaced: the notice says ``pip install -U axross-markdown``;
+                      installed by a distribution package (/etc/axross-markdown/no-update-check
+                      exists): never replaced, the notice names the package manager
 Linux binary          ``axross-markdown-X.Y.Z-linux-x86_64``
 the AppImage          ``axross-markdown-X.Y.Z-x86_64.AppImage``, put in place of
                       ``$APPIMAGE`` (the AppImage file itself, not the binary in it)
@@ -249,7 +251,8 @@ def current_version() -> str:
 
 @dataclass(frozen=True)
 class Install:
-    """How the running program was installed: *kind* "pip" (pip, pipx, a source tree), "binary", "appimage",
+    """How the running program was installed: *kind* "pip" (pip, pipx, a source tree), "distro" (a distribution
+    package: DISTRIBUTION_MARKER exists, its package manager updates it), "binary", "appimage",
     "macapp" (not replaced in place) or "unsupported"; the *system* ("linux", "macos", "windows"), the
     *program* (axross-markdown or axross-mdcat) and the *target* file an update replaces."""
 
@@ -266,6 +269,8 @@ class Install:
     def why_not(self) -> str:
         if self.kind == "pip":
             return f"installed with pip - to update it: {PIP_HINT}"
+        if self.kind == "distro":
+            return "installed by your distribution's package manager - it brings the new version (apt, dnf, ...)"
         if self.kind == "macapp":
             return f"the app is updated from the disk image of the release: {RELEASES_PAGE}/latest"
         return self.why or "no release file for this system"
@@ -281,7 +286,8 @@ def _system(platform: str) -> str:
     return platform
 
 
-def detect_install(*, frozen=None, executable=None, environ=None, platform=None, machine=None) -> Install:
+def detect_install(*, frozen=None, executable=None, environ=None, platform=None, machine=None,
+                   marker=None) -> Install:
     """The Install of the running program."""
     frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
     environ = os.environ if environ is None else environ
@@ -290,7 +296,7 @@ def detect_install(*, frozen=None, executable=None, environ=None, platform=None,
     executable = Path(sys.executable if executable is None else executable)
     program = TERMINAL_PROGRAM if executable.name.lower().startswith(TERMINAL_PROGRAM) else PROGRAM
     if not frozen:
-        return Install("pip", system, program)
+        return Install("distro" if packaged_by_distribution(marker) else "pip", system, program)
     wanted = {"linux": ("x86_64", "amd64"), "windows": ("amd64", "x86_64"), "macos": ("arm64", "aarch64")}
     if system not in wanted or machine not in wanted[system]:
         return Install("unsupported", system, program, why=f"no release file for {system} {machine}")
@@ -1169,11 +1175,26 @@ def seen_newer(current: str, path=None) -> str:
     return value if isinstance(value, str) and is_newer(value, current) else ""
 
 
-def checks_allowed(environ=None) -> tuple[bool, str]:
+#: Installed by a distribution package: this empty file keeps the GitHub checks off.
+DISTRIBUTION_MARKER = "/etc/axross-markdown/no-update-check"
+
+
+def packaged_by_distribution(marker: str | None = None) -> bool:
+    """True when a distribution package installed this program (its marker file exists)."""
+    marker = DISTRIBUTION_MARKER if marker is None else marker
+    try:
+        return os.path.exists(marker)
+    except (OSError, ValueError):
+        return False
+
+
+def checks_allowed(environ=None, marker: str | None = None) -> tuple[bool, str]:
     """Whether the checks at the start and every day may run (the environment's say)."""
     environ = os.environ if environ is None else environ
     if (environ.get(NO_CHECK_ENV) or "").strip().lower() in _TRUTHY:
         return False, f"{NO_CHECK_ENV} is set"
+    if not getattr(sys, "frozen", False) and packaged_by_distribution(marker):   # (a one-file program is not the package's)
+        return False, f"installed by a distribution package ({DISTRIBUTION_MARKER if marker is None else marker})"
     return True, ""
 
 

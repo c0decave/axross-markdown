@@ -270,9 +270,14 @@ pip install axross-markdown              # or: pipx install axross-markdown
   `SHA256SUMS` and `SHA256SUMS.sig` from the
   [release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.5), check them
   ([Checking a download by hand](#checking-a-download-by-hand)) and `pip install ./axross_markdown-0.17.5-py3-none-any.whl`.
-- **Python 3.11 or newer** with PyQt6 6.6 to 6.11, markdown-it-py, mdit-py-plugins,
+- **Python 3.11 or newer** with PyQt6 6.6 or newer, markdown-it-py, mdit-py-plugins,
   Pygments and Pillow (installed with it). Bare addresses are linked as GitHub links them
   without more (the extra `linkify` adds nothing since 0.17.5).
+- **Linux distributions' own packages:** it installs with the Python libraries of Debian 13 and
+  Fedora 44 and 45 (`pip install --no-deps`, nothing from PyPI); `packaging/linux/` has the
+  desktop entry and the AppStream metadata. A distribution package puts an empty
+  `/etc/axross-markdown/no-update-check`: the automatic update checks stay off, its package
+  manager updates the program.
 - **One-file programs without Python** from the
   [latest release](https://github.com/c0decave/axross-markdown/releases/latest): Linux
   x86-64 (also as an AppImage), macOS arm64 (also as a disk image with the app) and

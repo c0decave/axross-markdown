@@ -4,6 +4,23 @@ What changed in each release of axross-markdown. The code is axross's
 Markdown viewer (https://github.com/c0decave/axross), written out by axross's
 `scripts/export_standalone.py markdown`.
 
+## Unreleased
+
+### Linux distributions
+
+- **It installs with the Python libraries of Debian 13 and Fedora 44 and 45.**
+  The dependency declaration has no upper bound on PyQt6 any more (6.12 only
+  drops QtPdf, which the viewer does not use); `pip install --no-deps` with the
+  distribution's PyQt6, markdown-it-py, mdit-py-plugins, Pygments and Pillow
+  works, and `tools/distro-test.sh` of axross runs the tests and a headless smoke
+  test on all three. The one-file programs keep their lock (PyQt6 below 6.12).
+- **`packaging/linux/`** holds the desktop entry and the AppStream metadata
+  (`io.github.c0decave.axross-markdown`) a distribution's package installs.
+- **A distribution package keeps the automatic update checks off:** an empty
+  `/etc/axross-markdown/no-update-check` (the package manager updates the
+  program). Check for Updates still asks, and says the package manager is the
+  way to update.
+
 ## 0.17.5 - 2026-11-24
 
 What the twenty-eighth review found: the place read lost at a zoom out, the
