@@ -20,6 +20,15 @@ Markdown viewer (https://github.com/c0decave/axross), written out by axross's
   `/etc/axross-markdown/no-update-check` (the package manager updates the
   program). Check for Updates still asks, and says the package manager is the
   way to update.
+- **A distribution's build can keep them off instead:** one line sets
+  `DISTRIBUTION_BUILD = True` in `core/build_config.py` before the build
+  (PACKAGING.md); the marker file is then not needed. Our releases keep it off.
+- **`PACKAGING.md`** says what a distribution's package builds and installs:
+  the desktop entry, the AppStream file, the icons, the man pages
+  (`packaging/linux/axross-markdown.1`, `axross-mdcat.1`, written from
+  `--help`), the update switch and the test command without network.
+- **`LICENSE` is the Apache-2.0 text as published** (two sentences had
+  drifted from it, so GitHub showed no licence); the copyright is in `NOTICE`.
 
 ## 0.17.5 - 2026-11-24
 

@@ -19,6 +19,8 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing :: Markup :: Markdown",
+    "Topic :: Utilities",
 ]
 dependencies = [
     "PyQt6>=6.6",
@@ -31,6 +33,8 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/c0decave/axross-markdown"
 Source = "https://github.com/c0decave/axross-markdown"
+Issues = "https://github.com/c0decave/axross-markdown/issues"
+Changelog = "https://github.com/c0decave/axross-markdown/blob/main/CHANGELOG.md"
 axross = "https://github.com/c0decave/axross"
 
 [project.optional-dependencies]
