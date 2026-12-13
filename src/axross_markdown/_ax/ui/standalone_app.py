@@ -329,6 +329,34 @@ def diagnostics(name: str, version: str | None = None, *, debug: bool = False, v
     return handle
 
 
+#: The handler log_on_stderr() made (one a process).
+_STDERR_LOG: list = []
+
+
+def log_on_stderr():
+    """The log on standard error as well, as a program of its own always
+    had it (a start test and a launcher read an "Unhandled exception"
+    there) - unless the log is on the terminal already (--debug, --verbose,
+    Settings > Logging, a log file that cannot be written:
+    core.log_config's own handler - every line was printed twice), and with
+    its formatter: no control character of a file's name or an error's text
+    reaches the terminal (it was logging.basicConfig's plain one). The
+    handler, or None when the terminal has the log already."""
+    root = logging.getLogger()
+    for old in _STDERR_LOG:
+        root.removeHandler(old)
+    _STDERR_LOG.clear()
+    if log_config.terminal_handler() is not None:
+        return None
+    handler = logging.StreamHandler()
+    handler.setFormatter(log_config.EscapingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.addHandler(handler)
+    _STDERR_LOG.append(handler)
+    if log_config.current() is None:  # (no log settings applied - diagnostics() failed: INFO, as before)
+        root.setLevel(logging.INFO)
+    return handler
+
+
 def run(name: str, title: str, icon_name: str, build: Callable, argv: list[str] | None = None,
         *, smoke_ms: int | None = None, multimedia: bool = False,
         quit_handler: Callable[[], object] | None = None, version: str | None = None,
@@ -357,8 +385,8 @@ def run(name: str, title: str, icon_name: str, build: Callable, argv: list[str] 
         except ImportError:   # a tool exported without sound
             return 1
         return _child_main()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     crash_file = diagnostics(name, version, debug=debug, verbose=verbose)
+    log_on_stderr()
     install_excepthook(title)
     prepare_process(multimedia=multimedia)
     from PyQt6.QtCore import QTimer
@@ -407,5 +435,5 @@ def smoke_ms_from_env() -> int | None:
 
 
 __all__ = ["BUNDLE_CHECK_ENV", "OWN_QUIT", "PROBE_ARG", "apply_theme", "bundle_check", "fill_theme_menu", "follow_system_scheme",
-           "install_excepthook", "prepare_process", "routed_quit_application", "run", "settings_file", "smoke_ms_from_env", "store_theme",
+           "install_excepthook", "log_on_stderr", "prepare_process", "routed_quit_application", "run", "settings_file", "smoke_ms_from_env", "store_theme",
            "stored_theme"]

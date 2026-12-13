@@ -76,7 +76,7 @@ Every dependency is pinned and reviewed in `requirements.lock.txt`
 python -m pytest tests
 ```
 
-The tool's own tests from axross - 53 test files and the helpers they share, their imports renamed as the code's - and a test that the program starts and ends cleanly; Qt's offscreen platform, no display needed.
+The tool's own tests from axross - 55 test files and the helpers they share, their imports renamed as the code's - and a test that the program starts and ends cleanly; Qt's offscreen platform, no display needed.
 
 Tests that pass or fail by elapsed time only - the window's heartbeat and turn budgets, the freeze sweep, the stress grids - carry the marker `timing`; tests that assert what the page shows or refuses *and* a duration carry `budgets`: their content is asserted as any test's, each duration through `budget()` (`tests/markdown_timing.py`; `tests/test_markdown_timing_marks.py` fails when a test asserts a duration otherwise, or a `timing` test asserts anything but a duration - a security test never does). The CI's blocking job runs `-m "not timing"`: every content assertion blocks, a duration over its budget is a warning there. A job of its own that blocks nothing runs `-m "timing or budgets"` strictly (a shared runner about twice as slow fails a duration without a bug); a release does not wait for it.
 

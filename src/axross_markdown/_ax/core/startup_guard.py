@@ -166,12 +166,39 @@ def consume_detached_marker(environ=os.environ) -> bool:
     return environ.pop(DETACHED_ENV, None) is not None
 
 
+def appimage_file(executable: str | None = None, environ=os.environ) -> str | None:
+    """The AppImage file this frozen program runs from, or None: ``$APPIMAGE``
+    - an absolute path to a regular file that may be run - when *executable*
+    (sys.executable) lies inside ``$APPDIR``. A stale pair (a program started
+    from another AppImage's terminal) names a folder this program is not in."""
+    image, appdir = environ.get("APPIMAGE", ""), environ.get("APPDIR", "")
+    if not image or not appdir or not os.path.isabs(image) or not os.path.isabs(appdir):
+        return None
+    try:
+        real_dir = os.path.realpath(appdir)
+        inside = os.path.commonpath(
+            [os.path.realpath(sys.executable if executable is None else executable), real_dir]
+        ) == real_dir
+        usable = stat.S_ISREG(os.stat(image).st_mode) and os.access(image, os.X_OK)
+    except (OSError, ValueError):
+        return None
+    return image if inside and usable else None
+
+
 def child_command() -> list[str]:
     """This start's command line: the frozen binary with its arguments, or
     the interpreter with its own options, ``-m PACKAGE`` / the script path
-    (a console script's too), and the arguments (``sys.orig_argv``)."""
+    (a console script's too), and the arguments (``sys.orig_argv``).
+
+    A frozen binary inside an AppImage is started as the AppImage file
+    (:func:`appimage_file`), never as the binary in its image: the image is
+    this start's - the AppImage runtime unmounts it (or deletes the
+    extracted copy, ``APPIMAGE_EXTRACT_AND_RUN``) once this process has
+    ended, and a detached child started from inside it lost its own
+    executable the moment the prompt came back (its workers - the pictures,
+    the SVG and highlighting children - are that executable again)."""
     if getattr(sys, "frozen", False):
-        return [sys.executable, *sys.argv[1:]]
+        return [appimage_file() or sys.executable, *sys.argv[1:]]
     return [sys.executable, *sys.orig_argv[1:]]
 
 
@@ -581,6 +608,7 @@ __all__ = [
     "StartupWatchdog",
     "WATCHDOG_ENV",
     "WATCHDOG_SECONDS",
+    "appimage_file",
     "await_detached_child",
     "child_command",
     "consume_detached_marker",
