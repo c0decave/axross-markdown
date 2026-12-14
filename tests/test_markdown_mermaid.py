@@ -533,7 +533,15 @@ def test_sad_opening_a_file_of_pathological_diagrams_does_not_wait_for_them(tmp_
 
 
 def test_sad_too_many_diagrams_on_a_page_are_shown_as_source_past_the_limit():
+    import threading
+
+    # (the page's count and seconds are the process's until a file begins: the test before it - a viewer's
+    # "markdown-view" thread still drawing - had spent some; wait for it to end, then begin a page)
+    end = time.monotonic() + 30
+    while time.monotonic() < end and any(t.name == "markdown-view" and t.is_alive() for t in threading.enumerate()):
+        time.sleep(0.05)
     H._MERMAID_CACHE.clear()
+    H.new_mermaid_page()
     text = "\n\n".join("```mermaid\nflowchart TD\nA%d --> B\n```" % i for i in range(H.MERMAID_BLOCKS + 5))
     page = H.to_html(MD.parse(text))
     assert page.count("<img") == H.MERMAID_BLOCKS
