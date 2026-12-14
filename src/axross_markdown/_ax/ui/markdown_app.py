@@ -15,8 +15,8 @@ forms or event handlers), nothing from the network (ui.markdown_view).
 ``--help`` says all of it; ``--term``, ``--html``, ``--help`` and
 ``--version`` never start Qt (nor import it).
 
-View > Theme chooses the page's theme (ui.markdown_theme_ui, twelve of them),
-View > Window Theme the window's (axross's themes). Help > Check for Updates…
+View > Theme chooses the one theme of the page and the window around it
+(ui.markdown_theme_ui, ui.markdown_chrome: Automatic, or one of twelve). Help > Check for Updates…
 and Help > Updates: the one-file programs update themselves from the signed
 releases (core.markdown_update, ui.markdown_update_ui); ``--check-update``,
 ``--update`` and ``--update-mode`` do it without a window, ``--self-test`` is
@@ -97,9 +97,11 @@ class MarkdownApp:
         from PyQt6.QtWidgets import QFileDialog
 
         from axross_markdown._ax.core.i18n import tr
+        from axross_markdown._ax.ui.markdown_theme_ui import file_dialog_options
 
         start = os.path.dirname(viewer.path) if viewer.path else os.path.expanduser("~")
-        paths, _chosen = QFileDialog.getOpenFileNames(viewer, tr("Open Markdown files"), start, FILTER)
+        paths, _chosen = QFileDialog.getOpenFileNames(viewer, tr("Open Markdown files"), start, FILTER, "",
+                                                  file_dialog_options())
         if not paths:
             return []
         opened = self.open_paths(paths)
@@ -108,26 +110,8 @@ class MarkdownApp:
         return opened
 
     def view_menu(self, menu) -> None:
-        """View > Window Theme (after the page's Theme, which the viewer adds): axross's themes ("Modern
-        (follow system)" the first), the choice kept in the program's own settings
-        (ui.standalone_app.settings_file)."""
-        from PyQt6.QtGui import QActionGroup
-        from PyQt6.QtWidgets import QApplication
-
-        from axross_markdown._ax.core.i18n import tr
-        from axross_markdown._ax.ui.standalone_app import fill_theme_menu
-
-        themes = menu.addMenu(tr("Window Theme"))
-        themes.setObjectName("window_theme")
-
-        def refill() -> None:  # (the one in use checked - another window may have chosen one)
-            for group in themes.findChildren(QActionGroup):
-                group.deleteLater()
-            themes.clear()
-            fill_theme_menu(themes, QApplication.instance(), NAME)
-
-        themes.aboutToShow.connect(refill)
-        refill()
+        """View > Language (after the page's Theme, which the viewer adds: the one theme of the page and the
+        window - there is no separate window theme)."""
         self.language_menu(menu)
 
     def language_menu(self, menu) -> None:

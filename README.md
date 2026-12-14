@@ -5,9 +5,9 @@
 ![The viewer: outline, alerts, tables, task lists](https://raw.githubusercontent.com/c0decave/axross-markdown/main/docs/screenshots/viewer-light.png)
 
 - **GitHub Markdown, complete** - CommonMark, tables, task lists, footnotes, alerts, definition lists, front matter.
-- **Math without a browser** - `$...$` and `$$...$$`: fractions, integrals, sums, matrices and cases, drawn as text.
+- **Math and diagrams without a browser** - `$...$` and `$$...$$` as text; Mermaid flowcharts and sequence diagrams drawn, sharp on hi-DPI screens.
 - **An outline beside the text** - every heading one click away; find (Ctrl+F) marks every match.
-- **Twelve themes** - Light, Dark, Sepia, Solar, Arctic, Retro, Slate, Paper, High Contrast and more; code coloured by Pygments in each; every one WCAG AA.
+- **Twelve themes** - Light, Dark, Sepia, Solar, Arctic, Retro, Slate, Paper, High Contrast and more; each one styles the whole window, not just the page; code coloured by Pygments; every one WCAG AA.
 - **Local images** - the pictures beside the file, clickable when linked, bounded in size.
 - **Shown, never run** - no scripts, styles, frames or forms; nothing is loaded from the network.
 - **Links that ask first** - a Markdown link opens in the window; a web link only after a question showing its real address.
@@ -21,6 +21,7 @@
   - [The window: keys](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#the-window-keys)
   - [Started from a terminal](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#started-from-a-terminal)
   - [Export and print](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#export-and-print)
+  - [Mermaid diagrams](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#mermaid-diagrams)
   - [Themes](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#themes)
   - [In the terminal: axross-mdcat](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#in-the-terminal-axross-mdcat)
   - [Updates](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#updates)
@@ -76,7 +77,7 @@ Every dependency is pinned and reviewed in `requirements.lock.txt`
 python -m pytest tests
 ```
 
-The tool's own tests from axross - 55 test files and the helpers they share, their imports renamed as the code's - and a test that the program starts and ends cleanly; Qt's offscreen platform, no display needed.
+The tool's own tests from axross - 57 test files and the helpers they share, their imports renamed as the code's - and a test that the program starts and ends cleanly; Qt's offscreen platform, no display needed.
 
 Tests that pass or fail by elapsed time only - the window's heartbeat and turn budgets, the freeze sweep, the stress grids - carry the marker `timing`; tests that assert what the page shows or refuses *and* a duration carry `budgets`: their content is asserted as any test's, each duration through `budget()` (`tests/markdown_timing.py`; `tests/test_markdown_timing_marks.py` fails when a test asserts a duration otherwise, or a `timing` test asserts anything but a duration - a security test never does). The CI's blocking job runs `-m "not timing"`: every content assertion blocks, a duration over its budget is a warning there. A job of its own that blocks nothing runs `-m "timing or budgets"` strictly (a shared runner about twice as slow fails a duration without a bug); a release does not wait for it.
 

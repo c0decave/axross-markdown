@@ -16,6 +16,7 @@ link opens in the browser only after a question that shows its real address.
 - [Started from a terminal](#started-from-a-terminal)
 - [Export and print](#export-and-print)
 - [Themes](#themes)
+- [Mermaid diagrams](#mermaid-diagrams)
 - [In the terminal: axross-mdcat](#in-the-terminal-axross-mdcat)
 - [Updates](#updates)
 - [The security model](#the-security-model)
@@ -82,11 +83,31 @@ progress window and *Cancel*. From the command line, without a window:
 axross-markdown --html notes.md > notes.html
 ```
 
+## Mermaid diagrams
+
+A ```` ```mermaid ```` block is drawn, by the program itself - no JavaScript, no web engine, nothing
+from the network. **Flowcharts** (`flowchart` / `graph`, directions TD TB BT LR RL): the shapes
+`[]` `()` `([])` `[[]]` `[()]` `(())` `((()))` `{}` `{{}}` `>]` `[/ /]` `[\ \]` `[/ \]` `[\ /]`,
+quoted and markdown-string labels, the links `-->` `---` `-.->` `==>` `--o` `--x` `<-->` `~~~` with
+their texts (`-->|text|`, `-- text -->`), chains, `A & B --> C`, nested subgraphs with their own
+direction, comments, `classDef` / `class` / `:::` / `style` / `linkStyle` (fill, stroke, colour,
+stroke width only); `click` lines are ignored. **Sequence diagrams**: participants and actors,
+messages, notes, `loop` / `alt` / `opt` / `par` / `critical` / `break` / `rect`, `autonumber`.
+The picture follows the theme, is scaled to the window's width and a click shows it whole; the
+right-click menu has *Copy Mermaid Source*, and the exported HTML page holds the picture as an SVG
+and the source in a closed *Mermaid source* box. A diagram this reader does not draw (another kind,
+a syntax it does not know, more than 150 nodes or 300 links, a layout that takes more than 1.5 s) is
+shown as its source, with a line saying why. In the terminal (`axross-mdcat`) a diagram is its source.
+
 ## Themes
 
-*View > Theme* (Alt+V) colours the page - its ground, text, headings, links, code and the
-code's syntax, quotes, tables, alerts, formulas and the selection - in one of twelve
-themes, or **Automatic**: Light or Dark as the window is.
+*View > Theme* (Alt+V) is the one theme of the page **and the window around it** - the page's
+ground, text, headings, links, code and syntax, quotes, tables, alerts, formulas and selection,
+and the window's background, toolbar, buttons, menus, tooltips, scroll bars, fields, outline,
+find bar, status line and dialogs (a palette of every role plus a style sheet, on the Fusion
+style, so no desktop or platform theme leaks in) - in one of twelve themes, or **Automatic**:
+Light or Dark as the desktop's colour scheme is, and anew when it changes. There is no separate
+window theme (an old `theme` setting is ignored).
 
 | Theme | Ground | Text | Links |
 |---|---|---|---|
@@ -112,12 +133,6 @@ One-Dark-like. Every open window changes with the choice, kept in
 stays in its old colours until it is made anew in the new ones (no flash, no blank page
 between), and switches faster than one in 0.4 s are taken together - the last of them
 counts.
-
-*View > Window Theme*: the window's own colours - **Modern (follow system)** (light or dark
-as the desktop's colour scheme is, and anew when it changes; light when the desktop does
-not say), Modern Light, Modern Dark, Classic, Light Mode (the desktop's own palette),
-Hacker and Amber - kept in the same file (`theme`); without one, the theme chosen in
-axross is taken, if axross is installed.
 
 ## In the terminal: axross-mdcat
 
@@ -267,7 +282,8 @@ What a file holds is shown, never run:
 - A table of more than 64 columns is shown as written (in the window also one of more
   than 300,000 cells); lists nested more than 16 levels and quotes more than 8 are shown
   flatter.
-- Mermaid, PlantUML, GeoJSON and STL blocks are shown as their source.
+- Mermaid flowcharts and sequence diagrams are drawn (see above); other Mermaid kinds, PlantUML, GeoJSON and STL
+  blocks, and every diagram in the terminal, are shown as their source.
 - Updates: tried against a fake GitHub (its API, its redirects, signed and badly signed
   releases) and on Linux; the Windows replacement and the macOS binary's are not tried on
   those systems yet. A release before 0.17.0 has no signature: 0.16.x is updated by hand once.
@@ -319,8 +335,7 @@ author), ported to PyQt6 and axross's backends.
 
 It is the same code as in [axross](https://github.com/c0decave/axross), written out by
 axross's `scripts/export_standalone.py markdown`; it reads axross's settings
-(`~/.config/axross`) for the language and - until View → Window Theme chooses one in
-`~/.config/axross-markdown/settings.json` - the window's theme. The page's theme (View → Theme), the terminal's (`terminal_theme`) and the updates (`update_mode`) are kept in that file too.
+(`~/.config/axross`) for the language. The one theme of the page and the window (View → Theme, `page_theme`), the terminal's (`terminal_theme`) and the updates (`update_mode`) are kept in `~/.config/axross-markdown/settings.json`; the old window theme (`theme`) is ignored.
 
 ## The exact, reviewed dependencies
 

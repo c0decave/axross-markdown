@@ -122,6 +122,18 @@ FIND_FROM_SELECTION_CHARS = 1000
 QUEUED_SEARCHES = 50
 
 
+def _dialog_options():
+    """The file dialogs' extra options: in axross-markdown Qt's own dialog (in the theme, not the desktop's
+    native one); none in axross (or a tool exported without the Markdown theme)."""
+    from PyQt6.QtWidgets import QFileDialog
+
+    try:
+        from axross_markdown._ax.ui.markdown_theme_ui import file_dialog_options
+    except ImportError:
+        return QFileDialog.Option(0)
+    return file_dialog_options()
+
+
 class _Offsets:
     """Python string indexes of a text and QTextCursor positions in it.
 
@@ -1259,7 +1271,8 @@ class EditorWindow(QMainWindow):
         return os.path.expanduser("~")
 
     def _ask_open_paths(self) -> list[str]:
-        paths, _filter = QFileDialog.getOpenFileNames(self, tr("Open"), self._start_folder())
+        paths, _filter = QFileDialog.getOpenFileNames(self, tr("Open"), self._start_folder(),
+                                                      options=_dialog_options())
         return list(paths)
 
     def _report_unreadable(self, path: str, exc: BaseException) -> None:
@@ -1763,7 +1776,7 @@ class EditorWindow(QMainWindow):
         if tab.untitled or self._is_local(tab.backend):
             start = tab.path or os.path.join(self._start_folder(), tab.name)
             path, _filter = QFileDialog.getSaveFileName(
-                self, tr("Save As"), start, options=QFileDialog.Option.DontConfirmOverwrite)
+                self, tr("Save As"), start, options=QFileDialog.Option.DontConfirmOverwrite | _dialog_options())
             if not path:
                 return None
             return (tab.backend if not tab.untitled else LocalFS()), path
