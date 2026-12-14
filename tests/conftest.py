@@ -74,6 +74,32 @@ def _reset_theme():
             hub._pending, hub._theme, hub._applied, hub.clock = None, "auto", float("-inf"), time.monotonic
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _application_look_restored():
+    """The application's look back to Qt's own after a test module: no style sheet, Fusion and its
+    standard palette. The window applies its theme to the whole application (ui.markdown_chrome.apply),
+    and nothing undid it when a module's windows went: a later test that sets a palette on a window
+    found the earlier theme's style sheet over it (the dark find field's placeholder, a button's size)."""
+    yield
+    module = sys.modules.get("PyQt6.QtWidgets")
+    if module is None:
+        return
+    app = module.QApplication.instance()
+    if not isinstance(app, module.QApplication):
+        return
+    try:
+        if app.styleSheet():
+            app.setStyleSheet("")
+        if app.style().name().lower() != "fusion":
+            app.setStyle("Fusion")
+        standard = app.style().standardPalette()
+        if app.palette() != standard:
+            app.setPalette(standard)
+        app.setProperty("axross_theme", None)
+    except RuntimeError:  # (deleted with the test's application objects)
+        return
+
+
 @pytest.fixture(autouse=True)
 def _collector_settled():
     """Before each test: the windows the tests before it closed are deleted
