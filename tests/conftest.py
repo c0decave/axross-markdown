@@ -35,6 +35,15 @@ os.environ.setdefault("AXROSS_MARKDOWN_NO_UPDATE_CHECK", "1")  # (no test asks G
 os.environ.pop("AXROSS_MARKDOWN_SETTINGS", None)  # (a settings file of the user's is no test's)
 
 
+def pytest_sessionstart(session):
+    """A distribution's build switches core.build_config.DISTRIBUTION_BUILD on before it builds (PACKAGING.md)
+    and runs these tests on that tree: they are of the program as written - its update checks on - so the run
+    puts the switch back for this process; the tests of the switch set it themselves."""
+    from axross_markdown._ax.core import build_config
+
+    build_config.DISTRIBUTION_BUILD = False
+
+
 @pytest.fixture(autouse=True)
 def _own_configuration(tmp_path_factory, monkeypatch):
     """Every test its own home, settings and state - a choice one test makes and keeps (a theme, an update
