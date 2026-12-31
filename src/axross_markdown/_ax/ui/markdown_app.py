@@ -36,6 +36,8 @@ from __future__ import annotations
 import os
 import sys
 
+from axross_markdown._ax.core.i18n import tr
+
 from axross_markdown._ax.core.markdown_cli import folder_page as _folder_page  # (a folder given: its README, as a link opens it)
 from axross_markdown._ax.ui.standalone_app import run, smoke_ms_from_env
 
@@ -283,7 +285,8 @@ def _said(status: int) -> int:
         from axross_markdown._ax.core.markdown_cli import _quiet_stdout
 
         _quiet_stdout()
-        print(f"{NAME}: cannot write the output: {exc.strerror or exc}", file=sys.stderr)
+        print(f"{NAME}: " + tr("cannot write the output: {error}").format(error=exc.strerror or exc),
+              file=sys.stderr)
         return 1
     return status
 
@@ -298,10 +301,10 @@ def export_html_main(args: list[str]) -> int:
     if args[:1] == ["--"]:  # ("--html -- -x.md": a file whose name begins with a dash)
         args = args[1:]
     if len(args) != 1:
-        print("axross-markdown: --html takes one file (- for standard input)", file=sys.stderr)
+        print("axross-markdown: " + tr("--html takes one file (- for standard input)"), file=sys.stderr)
         return 2
     if not MD.available():
-        print("axross-markdown needs markdown-it-py and mdit-py-plugins", file=sys.stderr)
+        print(tr("axross-markdown needs markdown-it-py and mdit-py-plugins"), file=sys.stderr)
         return 2
     from axross_markdown._ax.core.markdown_cli import _read
 
@@ -482,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             PROG[0] = "axross-mdcat"
     if options.html is not None:
         if options.files:
-            print(f"{NAME}: --html takes one file (- for standard input)", file=sys.stderr)
+            print(f"{NAME}: " + tr("--html takes one file (- for standard input)"), file=sys.stderr)
             return 2
         return export_html_main([options.html])
     # From a terminal: to the background, as axross's window (only for the command line itself - main(argv)

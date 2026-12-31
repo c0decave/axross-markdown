@@ -303,11 +303,11 @@ pip install axross-markdown              # or: pipx install axross-markdown
 ```
 
 - **PyPI may lag behind the releases** (`axross-markdown --version` says which one pip gave you).
-  Every release carries its wheel; this one's, 0.17.6:
-  `pip install https://github.com/c0decave/axross-markdown/releases/download/v0.17.6/axross_markdown-0.17.6-py3-none-any.whl` - or, checked first: download `axross_markdown-0.17.6-py3-none-any.whl`,
+  Every release carries its wheel; this one's, 0.17.7:
+  `pip install https://github.com/c0decave/axross-markdown/releases/download/v0.17.7/axross_markdown-0.17.7-py3-none-any.whl` - or, checked first: download `axross_markdown-0.17.7-py3-none-any.whl`,
   `SHA256SUMS` and `SHA256SUMS.sig` from the
-  [release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.6), check them
-  ([Checking a download by hand](#checking-a-download-by-hand)) and `pip install ./axross_markdown-0.17.6-py3-none-any.whl`.
+  [release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.7), check them
+  ([Checking a download by hand](#checking-a-download-by-hand)) and `pip install ./axross_markdown-0.17.7-py3-none-any.whl`.
 - **Python 3.11 or newer** with PyQt6 6.6 or newer, markdown-it-py, mdit-py-plugins,
   Pygments and Pillow (installed with it). Bare addresses are linked as GitHub links them
   without more (the extra `linkify` adds nothing since 0.17.5).

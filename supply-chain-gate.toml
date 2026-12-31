@@ -10,6 +10,7 @@ locks = ["requirements.lock.txt", "packaging/requirements-pyinstaller.txt"]
 scanner_lock = ".axross/build/requirements-scan-tools.txt"
 index_config = ["pyproject.toml", ".github/workflows/tests.yml", ".github/workflows/release.yml"]
 baseline_dir = ".axross/security/supply_chain_baseline"
+accepted_advisories = ".axross/build/accepted-advisories.txt"
 cache_dir = ".supply-chain-cache"
 min_age_days = 14
 user_agent = "axross-markdown-supply-chain-gate/1"

@@ -54,15 +54,15 @@ axross-markdown --html notes.md > notes.html   # the page for a web browser
 ```
 
 PyPI may lag behind the releases: `axross-markdown --version` says which one pip gave you. The
-wheel of this release, 0.17.6, straight from GitHub:
+wheel of this release, 0.17.7, straight from GitHub:
 
 ```sh
-pip install https://github.com/c0decave/axross-markdown/releases/download/v0.17.6/axross_markdown-0.17.6-py3-none-any.whl
+pip install https://github.com/c0decave/axross-markdown/releases/download/v0.17.7/axross_markdown-0.17.7-py3-none-any.whl
 ```
 
-To check it first, download `axross_markdown-0.17.6-py3-none-any.whl`, `SHA256SUMS` and `SHA256SUMS.sig` from the
-[release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.6), check the signature
-and the sums ([how](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#checking-a-download-by-hand)), then `pip install ./axross_markdown-0.17.6-py3-none-any.whl`.
+To check it first, download `axross_markdown-0.17.7-py3-none-any.whl`, `SHA256SUMS` and `SHA256SUMS.sig` from the
+[release](https://github.com/c0decave/axross-markdown/releases/tag/v0.17.7), check the signature
+and the sums ([how](https://github.com/c0decave/axross-markdown/blob/main/docs/README-extended.md#checking-a-download-by-hand)), then `pip install ./axross_markdown-0.17.7-py3-none-any.whl`.
 
 Or a one-file program without Python - Linux (also as an AppImage), macOS (also as a disk
 image) and Windows - from the [latest release](https://github.com/c0decave/axross-markdown/releases/latest);

@@ -4,6 +4,16 @@ What changed in each release of axross-markdown. The code is axross's
 Markdown viewer (https://github.com/c0decave/axross), written out by axross's
 `scripts/export_standalone.py markdown`.
 
+## 0.17.7 - 2026-12-31
+
+- **The viewer asks before it connects by itself.** The update check of the
+  one-file programs asks first (*Always*, *Yes* for this once, *No*) and sends
+  nothing before the answer. A check you had switched off stays off; if you had
+  chosen *Tell me* or *Install* it stays allowed; otherwise you are asked once.
+  *Help > Background Connections…* shows what connected and what was refused.
+- **Español and Polski** beside English and German.
+- The editor's tabs have a right-click menu: Close Tab and Copy Path.
+
 ## 0.17.6 - 2026-12-13
 
 Quit and Close Window in the editor, Ctrl+Q in every window; the prompt

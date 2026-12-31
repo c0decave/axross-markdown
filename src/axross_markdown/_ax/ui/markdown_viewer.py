@@ -270,6 +270,13 @@ class MarkdownViewerDialog(QDialog):
         self.theme_menu = add_theme_menu(menu)
         if self._view_menu is not None:
             self._view_menu(menu)
+        # (axross's own window offers it; axross-markdown on its own has none)
+        add = getattr(VW.owner_window(self), "bookmark_document", None)
+        if add is not None:
+            menu.addSeparator()
+            action = menu.addAction(tr("Bookmark Document"))
+            action.triggered.connect(
+                lambda _c=False: add(self.backend, self.path) if self.path else None)
         self.view_button.setMenu(menu)
         self.help_button = None
         if self._help_menu is not None:
